@@ -1,0 +1,71 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+*.egg
+.eggs/
+build/
+dist/
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env
+
+# Python tooling caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.tox/
+.coverage
+htmlcov/
+
+# QEMU / VM artifacts
+*.qcow2
+*.qcow
+*.img
+*.iso
+*.vmdk
+*.vdi
+*.raw
+*.pid
+*.sock
+*.monitor
+*.qmp
+*.qmp.sock
+vms/
+disks/
+images/
+snapshots/
+
+# Local configuration (commit *.example.* files instead)
+vnc_servers.yaml
+*.local.yaml
+*.local.yml
+*.local.json
+secrets/
+*.pem
+*.key
+
+# Logs and temp
+*.log
+logs/
+tmp/
+*.tmp
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Subdirectory-specific ignores are also defined in:
+#   remote-multiplexer/.gitignore
+#   vnc-test-server/.gitignore

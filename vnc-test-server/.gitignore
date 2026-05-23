@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+.venv/
+venv/
+env/
+
+tmp/
+*.log
+
+.DS_Store
+.idea/
+.vscode/
+*.swp

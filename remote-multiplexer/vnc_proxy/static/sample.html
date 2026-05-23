@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VNC Viewer — Minimal Example</title>
+<style>
+  body {
+    margin: 0;
+    background: #111;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+  }
+  #viewer {
+    width: 900px;
+    height: 680px;
+    border: 1px solid #333;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+</style>
+</head>
+<body>
+
+<div id="viewer"></div>
+
+<script src="/static/vnc-viewer.js"></script>
+<script>
+  // Edit this to a session id that exists on your proxy — either a
+  // predefined id from vnc_servers.yaml or one returned by POST /sessions.
+  var SESSION_ID = 'workstation';
+
+  var viewer = new VNCViewer('#viewer', {
+    sessionId: SESSION_ID,
+    // If the proxy has VNC_PROXY_EMBED_PASSWORD set, pass it here:
+    // embedPassword: 'your-embed-password',
+  });
+</script>
+
+</body>
+</html>

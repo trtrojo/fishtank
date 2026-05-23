@@ -1,0 +1,50 @@
+# Proxy configuration.
+#
+# Copy this file to `vnc_servers.yaml` (loaded by default) or point at it
+# explicitly:  ./run_proxy.py --config vnc_servers.example.yaml
+#
+# Three top-level sections, all optional:
+#   auth:     proxy access credentials (api key, web password, embed password)
+#   cors:     cross-origin behaviour
+#   servers:  predefined VNC hosts to keep sessions open against
+#
+# Env vars (and the matching CLI flags, which write to those env vars) take
+# precedence over anything set here, so production secrets can stay out of
+# source control.
+
+auth:
+  api_key: change-me-api-key          # for curl / scripts (X-API-Key header)
+  web_password: change-me-web-pw      # prompted by the standard web UI at /
+  embed_password: change-me-embed-pw  # passed to the embed JS library
+
+cors:
+  # Respond to CORS preflight with `Access-Control-Allow-Private-Network: true`.
+  # Needed when a page on a "less private" origin (e.g. a public site, or
+  # one resolving to a public IP) embeds the viewer against this proxy
+  # running on a private LAN address. Default: false.
+  # Env var: VNC_PROXY_ALLOW_PRIVATE_NETWORK=1
+  allow_private_network: true
+
+# Each entry becomes a session keyed by `id`, so URLs like
+#   /sessions/workstation/ws
+# are stable across restarts. Servers that are offline at startup appear in
+# the session list with status=reconnecting and show the interstitial
+# overlay until they come back.
+
+servers:
+  - id: workstation              # required; URL-safe: A-Z a-z 0-9 _ -, max 64 chars
+    name: My Workstation         # optional; defaults to "<host>:<port>"
+    host: 192.168.1.100          # required
+    port: 5900                   # optional, default 5900
+    password: hunter2            # optional; omit for servers with no auth
+    retry_interval: 5            # optional, seconds between reconnect attempts (default 5)
+
+  - id: lab-pc
+    name: Lab PC
+    host: lab.example.com
+    password: labpass
+
+  - id: headless-box
+    host: 10.0.0.42
+    # no name -> shown as "10.0.0.42:5900"
+    # no password -> server must accept SEC_NONE

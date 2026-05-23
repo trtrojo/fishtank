@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VNC Proxy</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: #0a0a14;
+    color: #d0d0dd;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* ── Top bar ── */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px;
+    background: #12121f;
+    border-bottom: 1px solid #252538;
+    flex-shrink: 0;
+  }
+  header h1 { font-size: 15px; font-weight: 600; letter-spacing: .5px; color: #8eb8ff; }
+  #conn-status {
+    font-size: 12px;
+    padding: 3px 10px;
+    border-radius: 10px;
+    background: #1a1a2c;
+  }
+  #conn-status.ok { color: #4ade80; }
+  #conn-status.warn { color: #f59e0b; }
+  #conn-status.off { color: #888; }
+
+  /* ── Layout ── */
+  .main { display: flex; flex: 1; min-height: 0; }
+
+  /* ── Sidebar ── */
+  aside {
+    width: 240px;
+    background: #10101c;
+    border-right: 1px solid #252538;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    overflow-y: auto;
+  }
+  aside h2 {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: #606080;
+    padding: 12px 14px 6px;
+  }
+
+  /* ── Connect form ── */
+  .connect-form { padding: 8px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .connect-form input, .connect-form button {
+    font-size: 13px;
+    padding: 6px 10px;
+    border: 1px solid #2a2a40;
+    border-radius: 5px;
+    background: #16162a;
+    color: #d0d0dd;
+    outline: none;
+  }
+  .connect-form input:focus { border-color: #4488cc; }
+  .connect-form button {
+    background: #1a3a5f;
+    border-color: #2a5a8f;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .connect-form button:hover { background: #224a75; }
+
+  /* ── Session list ── */
+  .session-list { flex: 1; padding: 4px 0; }
+  .session-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    cursor: pointer;
+    font-size: 13px;
+    border-left: 3px solid transparent;
+  }
+  .session-item:hover { background: #1a1a2c; }
+  .session-item.active { background: #1a2a40; border-left-color: #4488cc; }
+  .session-item .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    margin-right: 8px; flex-shrink: 0;
+  }
+  .session-item .dot.on { background: #4ade80; }
+  .session-item .dot.warn { background: #f59e0b; }
+  .session-item .dot.off { background: #666; }
+  .session-item .info { flex: 1; min-width: 0; }
+  .session-item .info .id { font-weight: 600; font-family: monospace; }
+  .session-item .info .host { font-size: 11px; color: #707090; }
+  .session-item .close-btn {
+    font-size: 14px; color: #606080; cursor: pointer;
+    background: none; border: none; padding: 2px 6px; border-radius: 3px;
+  }
+  .session-item .close-btn:hover { color: #ff6b6b; background: #2a1a1a; }
+
+  /* ── Canvas column ── */
+  .canvas-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: #080810;
+    min-width: 0;
+    position: relative;
+  }
+
+  /* Name row and toolbar are hidden until a session is selected. */
+  .session-name {
+    display: none;
+    padding: 6px 14px;
+    background: #12121f;
+    border-bottom: 1px solid #1a1a2c;
+    font-size: 13px;
+    font-weight: 600;
+    color: #8eb8ff;
+    flex-shrink: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .toolbar {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 14px;
+    background: #12121f;
+    border-bottom: 1px solid #252538;
+    flex-shrink: 0;
+  }
+  .toolbar button {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    padding: 3px 10px;
+    background: #1a1a2c;
+    border: 1px solid #2a2a40;
+    border-radius: 3px;
+    color: #b0b0c0;
+    cursor: pointer;
+  }
+  .toolbar button:hover { background: #232338; color: #fff; border-color: #3a3a55; }
+  .toolbar button:active { background: #2a4a6a; border-color: #4488cc; color: #fff; }
+  .canvas-col.has-session .session-name,
+  .canvas-col.has-session .toolbar { display: flex; }
+
+  .viewer-host {
+    flex: 1;
+    position: relative;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .viewer-host .placeholder {
+    color: #404060;
+    font-size: 14px;
+    text-align: center;
+    line-height: 1.8;
+  }
+
+  /* ── Status bar ── */
+  footer {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 5px 16px;
+    background: #12121f;
+    border-top: 1px solid #252538;
+    font-size: 11px;
+    color: #606080;
+    flex-shrink: 0;
+  }
+  footer span { white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>VNC Proxy</h1>
+  <span id="conn-status" class="off">disconnected</span>
+</header>
+
+<div class="main">
+  <aside>
+    <h2>Connect</h2>
+    <div class="connect-form">
+      <input id="inp-name" placeholder="session name (optional)">
+      <input id="inp-host" placeholder="host" value="localhost">
+      <input id="inp-port" placeholder="port" type="number" value="5900">
+      <input id="inp-pass" placeholder="password (optional)" type="password">
+      <button id="btn-connect">Connect</button>
+    </div>
+
+    <h2>Sessions</h2>
+    <div class="session-list" id="session-list"></div>
+  </aside>
+
+  <div class="canvas-col" id="canvas-col">
+    <div class="session-name" id="session-name"></div>
+    <div class="toolbar">
+      <button id="btn-cad"     title="Ctrl + Alt + Delete">Ctrl+Alt+Del</button>
+      <button id="btn-win"     title="Win / Super key">Win</button>
+      <button id="btn-alttab"  title="Alt + Tab">Alt+Tab</button>
+    </div>
+    <div class="viewer-host" id="viewer-host">
+      <div class="placeholder">Create or select a session<br>to start viewing</div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <span id="stat-res">-</span>
+  <span id="stat-fps">-</span>
+  <span id="stat-server">-</span>
+</footer>
+
+<script src="/static/vnc-viewer.js"></script>
+<script>
+const API = window.location.origin;
+
+// ── Auth ────────────────────────────────────────────────────────────
+// The server tags each credential with a label (api / web / embed). The
+// web UI's prompt only accepts a token whose label is in `acceptedLabels`
+// — by default just 'web', falling back to 'api' or 'embed' if those are
+// the only credentials configured. This is what makes "the api key can't
+// unlock the web UI" true even though it's technically a valid token.
+
+let authRequired = false;
+let authLabel = 'Password';
+let authStorageKey = 'vnc_proxy_web_pw';
+let acceptedLabels = ['web'];
+let credential = '';
+
+function loadStoredCredential() {
+  credential = localStorage.getItem(authStorageKey) || '';
+}
+
+async function validateCredential(token) {
+  if (!authRequired) return true;
+  if (!token) return false;
+  try {
+    const r = await fetch(API + '/auth/check', {
+      headers: { 'X-API-Key': token },
+    });
+    if (!r.ok) return false;
+    const j = await r.json();
+    return acceptedLabels.includes(j.label);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function ensureCredential(forcePrompt) {
+  if (!authRequired) return '';
+
+  // Stored value still valid?  Skip the prompt.
+  if (credential && !forcePrompt && await validateCredential(credential)) {
+    return credential;
+  }
+
+  // Otherwise prompt, then validate, then store.
+  while (true) {
+    const entered = window.prompt(authLabel + ' required:', credential || '');
+    if (entered === null) return '';
+    const candidate = entered.trim();
+    if (await validateCredential(candidate)) {
+      credential = candidate;
+      localStorage.setItem(authStorageKey, credential);
+      return credential;
+    }
+    credential = '';
+    localStorage.removeItem(authStorageKey);
+    // loop and re-prompt with empty value
+  }
+}
+
+async function detectAuth() {
+  try {
+    const r = await fetch(API + '/auth/info');
+    const j = await r.json();
+    authRequired = !!j.required;
+    // Prefer the web password; fall back to api/embed only if those are
+    // the only credentials the operator configured. The accepted-label
+    // set is what /auth/check is matched against.
+    if (j.web_password) {
+      authLabel = 'Password';
+      authStorageKey = 'vnc_proxy_web_pw';
+      acceptedLabels = ['web'];
+    } else if (j.api_key) {
+      authLabel = 'API key';
+      authStorageKey = 'vnc_proxy_api_key';
+      acceptedLabels = ['api'];
+    } else if (j.embed_password) {
+      authLabel = 'Embed password';
+      authStorageKey = 'vnc_proxy_embed_pw';
+      acceptedLabels = ['embed'];
+    } else {
+      authLabel = 'Credential';
+      authStorageKey = 'vnc_proxy_cred';
+      acceptedLabels = ['api', 'web', 'embed'];
+    }
+    loadStoredCredential();
+  } catch (_) {
+    authRequired = false;
+  }
+}
+
+// ── REST helper ─────────────────────────────────────────────────────
+
+async function apiCall(method, path, body) {
+  await ensureCredential(false);
+  const headers = { 'Content-Type': 'application/json' };
+  if (authRequired && credential) headers['X-API-Key'] = credential;
+  const opts = { method, headers };
+  if (body) opts.body = JSON.stringify(body);
+  let res = await fetch(API + path, opts);
+  if (res.status === 401 && authRequired) {
+    await ensureCredential(true);
+    if (credential) {
+      headers['X-API-Key'] = credential;
+      res = await fetch(API + path, opts);
+    }
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || res.statusText);
+  }
+  return res.json();
+}
+
+// ── Sidebar / session list ──────────────────────────────────────────
+
+const sessionList = document.getElementById('session-list');
+const statusEl = document.getElementById('conn-status');
+const statRes = document.getElementById('stat-res');
+const statFps = document.getElementById('stat-fps');
+const statServer = document.getElementById('stat-server');
+
+let activeSessionId = null;
+
+function statusDotClass(status) {
+  if (status === 'connected') return 'on';
+  if (status === 'reconnecting') return 'warn';
+  return 'off';
+}
+
+function renderSessionList(list) {
+  sessionList.innerHTML = '';
+  for (const s of list) {
+    const div = document.createElement('div');
+    div.className = 'session-item' + (activeSessionId === s.id ? ' active' : '');
+    const label = s.name || s.id;
+    const statusHint = s.status === 'reconnecting' ? ' (reconnecting)' : '';
+    div.innerHTML = `
+      <span class="dot ${statusDotClass(s.status)}"></span>
+      <div class="info">
+        <div class="id">${label}</div>
+        <div class="host">${s.host}:${s.port}${statusHint}</div>
+      </div>
+      <button class="close-btn" data-id="${s.id}" title="Disconnect">&times;</button>`;
+    div.addEventListener('click', (e) => {
+      if (e.target.classList.contains('close-btn')) return;
+      selectSession(s.id, s);
+    });
+    div.querySelector('.close-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteSession(s.id);
+    });
+    sessionList.appendChild(div);
+  }
+}
+
+async function refreshSessions() {
+  try {
+    const list = await apiCall('GET', '/sessions');
+    renderSessionList(list);
+  } catch (e) { console.error('Failed to refresh sessions', e); }
+}
+
+async function createSession() {
+  const host = document.getElementById('inp-host').value.trim();
+  const port = parseInt(document.getElementById('inp-port').value) || 5900;
+  const password = document.getElementById('inp-pass').value || null;
+  const name = document.getElementById('inp-name').value.trim() || null;
+  if (!host) return;
+
+  try {
+    const s = await apiCall('POST', '/sessions', {
+      host, port, password, name, retry: true, retry_interval: 5,
+    });
+    await refreshSessions();
+    selectSession(s.id, s);
+  } catch (e) {
+    alert('Connection failed: ' + e.message);
+  }
+}
+
+async function deleteSession(id) {
+  try {
+    await apiCall('DELETE', '/sessions/' + id);
+    if (activeSessionId === id) teardownViewer();
+    await refreshSessions();
+  } catch (e) {
+    alert('Delete failed: ' + e.message);
+  }
+}
+
+// ── Viewer management ───────────────────────────────────────────────
+
+const canvasCol = document.getElementById('canvas-col');
+const viewerHost = document.getElementById('viewer-host');
+const sessionNameEl = document.getElementById('session-name');
+let activeViewer = null;
+
+function clearStatusBar() {
+  statusEl.textContent = 'disconnected';
+  statusEl.className = 'off';
+  statRes.textContent = '-';
+  statFps.textContent = '-';
+  statServer.textContent = '-';
+}
+
+function teardownViewer() {
+  if (activeViewer) {
+    activeViewer.destroy();
+    activeViewer = null;
+  }
+  viewerHost.innerHTML =
+    '<div class="placeholder">Create or select a session<br>to start viewing</div>';
+  canvasCol.classList.remove('has-session');
+  sessionNameEl.textContent = '';
+  activeSessionId = null;
+  clearStatusBar();
+}
+
+function selectSession(id, info) {
+  if (activeSessionId === id && activeViewer) return;
+  teardownViewer();
+
+  activeSessionId = id;
+  canvasCol.classList.add('has-session');
+  sessionNameEl.textContent = (info && info.name) || id;
+  viewerHost.innerHTML = '';   // remove placeholder
+
+  activeViewer = new VNCViewer(viewerHost, {
+    server:        API,
+    sessionId:     id,
+    // The library accepts any of the configured credentials; pass
+    // whichever this page has prompted for.
+    embedPassword: (authRequired && credential) ? credential : null,
+    // This page has its own name row + toolbar above the canvas, so
+    // tell the library not to render its built-in one.
+    toolbar:       false,
+  });
+
+  activeViewer.on('meta', (i) => {
+    sessionNameEl.textContent = i.name || id;
+    if (i.width && i.height) statRes.textContent = i.width + 'x' + i.height;
+    statServer.textContent = i.server_name || i.name || id;
+    if (i.status) {
+      statusEl.textContent = i.status;
+      statusEl.className = statusDotClass(i.status) === 'on'  ? 'ok'
+                         : statusDotClass(i.status) === 'warn' ? 'warn' : 'off';
+    }
+  });
+  activeViewer.on('connect',  () => { statusEl.textContent = 'connected';    statusEl.className = 'ok'; });
+  activeViewer.on('disconnect', () => { statusEl.textContent = 'disconnected'; statusEl.className = 'off'; });
+  activeViewer.on('status',   (s) => {
+    statusEl.textContent = s;
+    statusEl.className = s === 'connected' ? 'ok'
+                       : s === 'reconnecting' ? 'warn' : 'off';
+  });
+  activeViewer.on('resize', (w, h) => { statRes.textContent = w + 'x' + h; });
+  activeViewer.on('fps',    (f)    => { statFps.textContent = f + ' fps'; });
+  activeViewer.on('error',  (err)  => { console.error('VNCViewer error:', err); });
+
+  refreshSessions();
+}
+
+// ── Toolbar wiring ──────────────────────────────────────────────────
+
+document.getElementById('btn-cad').addEventListener('click', () => {
+  if (activeViewer) { activeViewer.sendCtrlAltDel(); activeViewer.focus(); }
+});
+document.getElementById('btn-win').addEventListener('click', () => {
+  if (activeViewer) { activeViewer.sendWin();        activeViewer.focus(); }
+});
+document.getElementById('btn-alttab').addEventListener('click', () => {
+  if (activeViewer) { activeViewer.sendAltTab();     activeViewer.focus(); }
+});
+
+// ── Init ────────────────────────────────────────────────────────────
+
+document.getElementById('btn-connect').addEventListener('click', createSession);
+document.getElementById('inp-host').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') createSession();
+});
+
+(async function init() {
+  await detectAuth();
+  if (authRequired) await ensureCredential(false);
+  refreshSessions();
+  setInterval(refreshSessions, 5000);
+})();
+</script>
+</body>
+</html>
