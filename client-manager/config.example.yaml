@@ -1,0 +1,74 @@
+# Client Manager configuration.
+#
+# Copy to config.yaml (loaded by default) or pass --config to run_manager.py.
+# Goldens, seeds and ISOs live on disk and are managed externally; this file
+# only declares which of them each VM uses.
+
+paths:
+  goldens:  /var/lib/cm/goldens     # <name>/v<N>.qcow2 — read-only, never written
+  overlays: /var/lib/cm/overlays    # <vm>.qcow2 — created/destroyed on reload
+  seeds:    /var/lib/cm/seeds       # <vm>.iso / <vm>.img — per-VM identity
+  isos:     /var/lib/cm/isos        # ad-hoc CD-ROM images browsable from the UI
+  run:      /run/cm                 # pidfiles + qmp sockets
+
+api:
+  bind: 127.0.0.1:8765
+
+defaults:
+  qemu_binary:   qemu-system-x86_64
+  grace_period:  30                 # seconds before graceful stop escalates to force
+  ready_timeout: 15                 # seconds to wait for QMP responsive after spawn
+
+events_log: ./events.log            # one JSON line per lifecycle event
+
+vms:
+  - name: accounting1
+    vnc:
+      bind: 127.0.0.1:5910
+    hardware:
+      ram: 4G
+      cpus: 2
+    golden:
+      name: winxp
+      version: 1
+    seed:
+      path: /var/lib/cm/seeds/accounting1.img
+      type: floppy                  # floppy | cdrom
+    cdrom: /var/lib/cm/isos/winxp-tools.iso   # optional; default mount
+    network:                        # mandatory, no default
+      mode: tap                     # none | user | tap
+      bridge: br-malware            # required when mode=tap
+      mac:    "52:54:00:11:11:01"
+
+  - name: sales1
+    vnc:
+      bind: 127.0.0.1:5913
+    hardware:
+      ram: 4G
+      cpus: 2
+    golden:
+      name: win10-sysprepped
+      version: 3
+    seed:
+      path: /var/lib/cm/seeds/sales1.iso
+      type: cdrom
+    network:
+      mode: user                    # SLIRP NAT
+      restrict: true                # block guest from reaching host RFC1918
+      hostfwd:                      # optional inbound forwards
+        - tcp:127.0.0.1:13389-:3389
+    extra_args:                     # appended verbatim to the qemu argv
+      - -soundhw                    # — escape hatch for flags not in the schema
+      - hda
+
+  - name: airgapped1
+    vnc:
+      bind: 127.0.0.1:5920
+    hardware:
+      ram: 2G
+      cpus: 1
+    golden:
+      name: winxp
+      version: 1
+    network:
+      mode: none                    # no NIC at all

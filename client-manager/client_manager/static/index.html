@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Client Manager</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <header>
+        <h1>Client Manager</h1>
+        <div class="header-actions">
+            <button id="reload-config-btn">Reload config</button>
+            <span id="reload-toast" class="toast hidden"></span>
+        </div>
+    </header>
+
+    <main>
+        <table id="vm-table">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Status</th>
+                    <th>Golden</th>
+                    <th>Network</th>
+                    <th>VNC</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody id="vm-tbody"></tbody>
+        </table>
+
+        <div id="detail-panel" class="hidden">
+            <button id="detail-close">&times;</button>
+            <h2 id="detail-title"></h2>
+            <div id="detail-body"></div>
+        </div>
+
+        <div id="progress-panel" class="hidden">
+            <h3 id="progress-title"></h3>
+            <pre id="progress-log"></pre>
+            <button id="progress-close" class="hidden">Close</button>
+        </div>
+    </main>
+
+    <script src="/app.js"></script>
+</body>
+</html>
