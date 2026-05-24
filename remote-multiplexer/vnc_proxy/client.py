@@ -25,6 +25,7 @@ SEC_VNC_AUTH = 2
 
 ENC_RAW = 0
 ENC_ZLIB = 6
+ENC_EXT_DESKTOP_SIZE = -308
 
 MSG_SET_PIXEL_FORMAT = 0
 MSG_SET_ENCODINGS = 2
@@ -314,7 +315,7 @@ class VNCClient:
                          32, 24, 0, 1, 255, 255, 255, 0, 8, 16)
         self._sock.sendall(struct.pack("!Bxxx", MSG_SET_PIXEL_FORMAT) + pf)
 
-        encodings = [ENC_ZLIB, ENC_RAW]
+        encodings = [ENC_ZLIB, ENC_RAW, ENC_EXT_DESKTOP_SIZE]
         msg = struct.pack("!BxH", MSG_SET_ENCODINGS, len(encodings))
         for enc in encodings:
             msg += struct.pack("!i", enc)
@@ -502,6 +503,19 @@ class VNCClient:
                     self._zlib_decomp = zlib.decompressobj()
                 data = self._zlib_decomp.decompress(compressed)
                 self._blit(x, y, w, h, data)
+            elif enc == ENC_EXT_DESKTOP_SIZE:
+                # Rect payload: U8 screen-count, U8[3] pad, then N*16-byte
+                # per-screen records (id, x, y, w, h, flags). We don't track
+                # multi-monitor layout, so discard the screen list and adopt
+                # the new desktop dimensions from the rect header. The rect's
+                # x field is a status code; non-zero is only meaningful as a
+                # reply to a client SetDesktopSize (we never send one).
+                n_screens = self._recv(1)[0]
+                self._recv(3)
+                if n_screens:
+                    self._recv(n_screens * 16)
+                if w > 0 and h > 0:
+                    self._handle_resize(w, h)
 
     def _blit(self, x, y, w, h, data):
         stride = self.width * self._bpp
@@ -513,6 +527,22 @@ class VNCClient:
                 self._fb[dst:dst + row_bytes] = data[src:src + row_bytes]
             self._version += 1
             self._jpeg_cache = None
+
+    def _handle_resize(self, w, h):
+        with self._fb_lock:
+            if w == self.width and h == self.height and self._fb is not None:
+                return
+            self.width = w
+            self.height = h
+            self._fb = bytearray(w * h * self._bpp)
+            self._version += 1
+            self._jpeg_cache = None
+        # Ask for a full repaint at the new size; the periodic request loop
+        # will resume sending incrementals after this.
+        try:
+            self._send_update_request(incremental=False)
+        except (OSError, AttributeError):
+            pass
 
     def _request_loop(self):
         try:

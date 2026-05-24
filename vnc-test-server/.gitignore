@@ -9,6 +9,7 @@ venv/
 env/
 
 tmp/
+!tmp/.gitkeep
 *.log
 
 .DS_Store

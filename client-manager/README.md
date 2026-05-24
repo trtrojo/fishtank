@@ -105,8 +105,8 @@ See `config.example.yaml` for the full schema. Key points:
 - The `qmp_socket`, `pidfile`, and `overlay_path` for each VM are derived
   from `paths.run` / `paths.overlays` and the VM's `name`; not user-configurable.
 - `extra_args:` is an optional per-VM list of strings appended verbatim to the
-  QEMU argv. Use it for flags not exposed by the schema (`-soundhw`,
-  `-device usb-host`, custom `-machine` options, etc.). The manager doesn't
+  QEMU argv. Use it for flags not exposed by the schema (`-device usb-host`,
+  custom `-machine` options, etc.). The manager doesn't
   validate the contents — if you pass garbage, QEMU will refuse to start and
   the error appears in the start stream. The rendered command in the admin
   panel always reflects whatever's in `extra_args`, so it stays a single

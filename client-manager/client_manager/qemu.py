@@ -28,6 +28,12 @@ def build_qemu_argv(cfg: AppConfig, vm: VMConfig) -> list[str]:
         "-name", vm.name,
         "-m", vm.hardware.ram,
         "-smp", str(vm.hardware.cpus),
+        "-vga", "vmware",
+        "-device", "piix3-usb-uhci,id=usb0",
+        "-device", "usb-tablet,bus=usb0.0",
+        "-audiodev", "none,id=snd0",
+        "-device", "intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
         "-drive", f"file={overlay},if=ide,format=qcow2",
     ]
 

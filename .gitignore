@@ -55,7 +55,8 @@ secrets/
 # Logs and temp
 *.log
 logs/
-tmp/
+tmp/*
+!tmp/.gitkeep
 *.tmp
 
 # Editor / OS
@@ -69,3 +70,6 @@ Thumbs.db
 # Subdirectory-specific ignores are also defined in:
 #   remote-multiplexer/.gitignore
 #   vnc-test-server/.gitignore
+
+iso/*
+!iso/.gitkeep

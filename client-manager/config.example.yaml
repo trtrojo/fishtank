@@ -37,7 +37,7 @@ vms:
     cdrom: /var/lib/cm/isos/winxp-tools.iso   # optional; default mount
     network:                        # mandatory, no default
       mode: tap                     # none | user | tap
-      bridge: br-malware            # required when mode=tap
+      bridge: br-untrusted            # required when mode=tap
       mac:    "52:54:00:11:11:01"
 
   - name: sales1
@@ -58,8 +58,8 @@ vms:
       hostfwd:                      # optional inbound forwards
         - tcp:127.0.0.1:13389-:3389
     extra_args:                     # appended verbatim to the qemu argv
-      - -soundhw                    # — escape hatch for flags not in the schema
-      - hda
+      - -device                     # — escape hatch for flags not in the schema
+      - usb-host,vendorid=0x046d,productid=0xc52b
 
   - name: airgapped1
     vnc:
