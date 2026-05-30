@@ -1,0 +1,87 @@
+;SetupMgrTag
+; Golden install-time answer file. Drives a fully-unattended Windows XP
+; install, then runs sysprep -reseal -mini -forceshutdown so the resulting
+; disk is generalized and ready to mint as a golden qcow2.
+;
+; Identity here is intentionally throwaway — sysprep strips it. The
+; per-VM seed (sysprep.inf on its own floppy) supplies real identity when
+; a clone of this golden boots for the first time.
+;
+; Floppy contents required for the [GuiRunOnce] step:
+;   A:\winnt.sif       this file
+;   A:\sysprep.exe     stripped from \SUPPORT\TOOLS\DEPLOY.CAB on the install CD
+;   A:\setupcl.exe     stripped from the same cab
+; (full deploy.cab is ~1.65MB; can't fit on a 1.44MB floppy, so we ship
+;  only the two binaries the GuiRunOnce step actually needs.)
+
+[Data]
+    AutoPartition=1
+    MsDosInitiated="0"
+    UnattendedInstall="Yes"
+    floppyless="1"
+
+[Unattended]
+    UnattendMode=FullUnattended
+    UnattendSwitch=Yes
+    OemSkipEula=Yes
+    OemPreinstall=No
+    TargetPath=\WINDOWS
+    FileSystem=LeaveAlone
+    WaitForReboot=No
+    DriverSigningPolicy=Ignore
+    NonDriverSigningPolicy=Ignore
+    Repartition=Yes
+
+[GuiUnattended]
+    AdminPassword="*"
+    EncryptedAdminPassword=NO
+    AutoLogon=Yes
+    AutoLogonCount=1
+    OEMSkipRegional=1
+    TimeZone=85
+    OemSkipWelcome=1
+
+[UserData]
+    ProductKey=MRX3F-47B9T-2487J-KWKMF-RPWBY
+    FullName="Golden Build"
+    OrgName="Fishtank"
+    ComputerName=BUILDHOST
+
+[RegionalSettings]
+    LanguageGroup=1
+    Language=00000409
+    SystemLocale=00000409
+    UserLocale=00000409
+    InputLocale=0409:00000409
+
+[Identification]
+    JoinWorkgroup=WORKGROUP
+
+[Networking]
+    InstallDefaultComponents=Yes
+
+[Display]
+    BitsPerPel=32
+    Xresolution=1024
+    YResolution=768
+    Vrefresh=60
+
+[Components]
+    msmsgs=off
+    msnexplr=off
+
+[SystemFileProtection]
+    SFCQuota=0
+
+[Shell]
+    DefaultStartPanelOff=No
+    DefaultThemesOff=No
+
+[TerminalServices]
+    AllowConnections=1
+
+[GuiRunOnce]
+    "cmd /c md C:\sysprep"
+    "cmd /c copy /Y A:\sysprep.exe C:\sysprep\"
+    "cmd /c copy /Y A:\setupcl.exe C:\sysprep\"
+    "cmd /c C:\sysprep\sysprep.exe -reseal -mini -quiet -forceshutdown"

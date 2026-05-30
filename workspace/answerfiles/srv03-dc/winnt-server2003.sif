@@ -1,0 +1,89 @@
+;SetupMgrTag
+[Data]
+    AutoPartition=1
+    MsDosInitiated="0"
+    UnattendedInstall="Yes"
+    floppyless="1"
+
+[Unattended]
+    UnattendMode=FullUnattended
+    OemSkipEula=Yes
+    OemPreinstall=No
+    TargetPath=\WINDOWS
+    FileSystem=LeaveAlone
+    WaitForReboot=No
+    DriverSigningPolicy=Ignore
+    NonDriverSigningPolicy=Ignore
+    Repartition=Yes
+
+[GuiUnattended]
+    AdminPassword="HackThePlanet!"
+    EncryptedAdminPassword=NO
+    AutoLogon=Yes
+    AutoLogonCount=1
+    OEMSkipRegional=1
+    TimeZone=35
+    OemSkipWelcome=1
+    ; Skip the "Manage Your Server" wizard on first logon
+    ServerWelcome=No
+
+[UserData]
+    ProductKey=M6RJ9-TBJH3-9DDXM-4VX9Q-K8M8M
+    FullName="IT Department"
+    OrgName="Ellingson Mineral Corporation"
+    ComputerName=EMC-DC01
+
+; Per-server licensing mode (Server 2003 only). PerSeat is the other option.
+[LicenseFilePrintData]
+    AutoMode=PerServer
+    AutoUsers=100
+
+[RegionalSettings]
+    LanguageGroup=1
+    Language=00000409
+    SystemLocale=00000409
+    UserLocale=00000409
+    InputLocale=0409:00000409
+
+; Workgroup until dcpromo runs and promotes this box.
+[Identification]
+    JoinWorkgroup=WORKGROUP
+
+[Networking]
+    InstallDefaultComponents=Yes
+
+[Display]
+    BitsPerPel=32
+    Xresolution=1024
+    YResolution=768
+    Vrefresh=60
+
+[Components]
+    ; AD needs DNS — install it now so dcpromo can configure the forest zone.
+    dns=on
+    iis_common=off
+    iis_inetmgr=off
+    iis_www=off
+    iis_ftp=off
+    TerminalServer=off
+
+[TerminalServices]
+    AllowConnections=1
+
+; Runs at first interactive logon (Administrator, autologon). After dcpromo
+; finishes it reboots and the box comes up as the forest root DC.
+[GuiRunOnce]
+    Command0="cmd /c dcpromo /answer:a:\dcpromo.inf"
+
+;   ; --- Domain join (uncomment if this is a MEMBER server, not a DC) ---
+;   [Identification]
+;   JoinDomain=ELLINGSON
+;   DomainAdmin=DOMAIN_JOIN_USER
+;   DomainAdminPassword=ChangeMe
+;   MachineObjectOU="OU=Servers,DC=ellingson,DC=local"
+
+;   ; --- Windows Firewall (Server 2003 SP1+) ---
+;   [WindowsFirewall]
+;       Profiles=WindowsFirewall.TurnOffFirewall
+;   [WindowsFirewall.TurnOffFirewall]
+;       Mode=0

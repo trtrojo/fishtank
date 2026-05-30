@@ -26,6 +26,8 @@ def build_qemu_argv(cfg: AppConfig, vm: VMConfig) -> list[str]:
     argv: list[str] = [
         cfg.defaults.qemu_binary,
         "-name", vm.name,
+        "-accel", "kvm",
+        "-cpu", "host",
         "-m", vm.hardware.ram,
         "-smp", str(vm.hardware.cpus),
         "-vga", "vmware",
@@ -79,6 +81,16 @@ def _netdev_argv(vm: VMConfig) -> list[str]:
             parts.append("restrict=on")
         for fwd in n.hostfwd:
             parts.append(f"hostfwd={fwd}")
+        argv = ["-netdev", ",".join(parts)]
+        argv += ["-device", _nic_device(vm, "net0")]
+        return argv
+
+    if n.mode == "mcast":
+        parts = [
+            "socket", "id=net0",
+            f"mcast={n.mcast}",
+            f"localaddr={n.localaddr}",
+        ]
         argv = ["-netdev", ",".join(parts)]
         argv += ["-device", _nic_device(vm, "net0")]
         return argv

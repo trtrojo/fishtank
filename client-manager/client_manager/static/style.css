@@ -207,3 +207,21 @@ td.actions button { margin-right: 0.3em; }
     font-size: 0.8em;
     margin-top: 0.2em;
 }
+.reason-list a {
+    color: #ffb070;
+    text-decoration: underline;
+    cursor: pointer;
+}
+.reason-list a:hover { color: #ffd0a0; }
+
+.section-title {
+    font-size: 0.85em;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #888;
+    font-weight: 500;
+    margin: 1.4em 0 0.2em 0;
+}
+.section-title:first-of-type { margin-top: 0; }
+
+.muted { color: #888; font-size: 0.85em; }

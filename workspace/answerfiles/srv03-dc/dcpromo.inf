@@ -1,0 +1,42 @@
+; dcpromo answer file — creates a brand-new forest with this box as the
+; root DC. Invoked from winnt-server2003.sif's [GuiRunOnce] as:
+;   dcpromo /answer:a:\dcpromo.inf
+;
+; After promotion the machine reboots automatically (RebootOnSuccess=Yes)
+; and comes up as DC for ellingson.local / NetBIOS ELLINGSON.
+
+[DCInstall]
+    ; --- What kind of promotion ---
+    ReplicaOrNewDomain=Domain
+    NewDomain=Forest
+    TreeOrChild=Tree
+
+    ; --- Forest / domain identity ---
+    NewDomainDNSName=ellingson.local
+    DomainNetBiosName=ELLINGSON
+    SiteName=Default-First-Site-Name
+
+    ; --- AD database / log / SYSVOL locations ---
+    DatabasePath=%systemroot%\NTDS
+    LogPath=%systemroot%\NTDS
+    SYSVOLPath=%systemroot%\SYSVOL
+
+    ; --- DNS ---
+    ; Let dcpromo install + configure DNS automatically (the [Components]
+    ; section in the .sif already installed the DNS service).
+    AutoConfigDNS=Yes
+    ; Allow dcpromo to set this machine's primary DNS to itself if needed.
+    AllowAnonymousAccess=No
+
+    ; --- Directory Services Restore Mode (DSRM) password ---
+    ; CHANGE THIS. Stored in plaintext on the floppy — sanitize afterward.
+    SafeModeAdminPassword="HackThePlanet!"
+
+    ; --- Forest functional level (Server 2003 = native 2003 mode) ---
+    SetForestVersion=Yes
+
+    ; --- Behavior ---
+    CriticalReplicationOnly=No
+    RebootOnSuccess=Yes
+    ; Optional: pre-Win2000 compatible permissions (legacy clients/apps)
+    ; AllowAnonymousAccess=Yes

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
+import subprocess
 from pathlib import Path
 from typing import Optional
 
@@ -11,9 +14,12 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import lifecycle
+from .builder import BuildManager
 from .config import (
     AppConfig,
+    GoldenSpec,
     VMConfig,
+    check_golden_misconfigured,
     check_misconfigured,
     golden_path,
     list_goldens,
@@ -22,6 +28,7 @@ from .config import (
     overlay_path,
     pidfile_path,
     qmp_socket_path,
+    resolve_golden_version,
 )
 from .qemu import (
     QMP,
@@ -41,6 +48,7 @@ class State:
     def __init__(self, cfg: AppConfig, config_path: Path):
         self.cfg = cfg
         self.config_path = config_path
+        self.builder = BuildManager(cfg_getter=lambda: self.cfg)
 
     def reload(self) -> dict:
         old_names = {v.name for v in self.cfg.vms}
@@ -77,6 +85,52 @@ def _find_vm(cfg: AppConfig, name: str) -> VMConfig:
     raise HTTPException(status_code=404, detail=f"unknown vm: {name}")
 
 
+_BACKING_VERSION_RE = re.compile(r"/v(\d+)\.qcow2$")
+
+
+def _overlay_backed_by_version(cfg: AppConfig, vm: VMConfig) -> Optional[int]:
+    """Read the overlay qcow2 header; return the version it's backed by, or None."""
+    overlay = overlay_path(cfg, vm)
+    if not overlay.exists():
+        return None
+    try:
+        out = subprocess.run(
+            ["qemu-img", "info", "--output=json", str(overlay)],
+            capture_output=True, check=True, timeout=5,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return None
+    try:
+        info = json.loads(out.stdout)
+    except json.JSONDecodeError:
+        return None
+    backing = info.get("backing-filename") or info.get("full-backing-filename")
+    if not backing:
+        return None
+    m = _BACKING_VERSION_RE.search(backing)
+    return int(m.group(1)) if m else None
+
+
+def _golden_block(cfg: AppConfig, vm: VMConfig) -> dict:
+    resolved = resolve_golden_version(cfg, vm.golden)
+    available = list_goldens(cfg).get(vm.golden.name, [])
+    overlay_v = _overlay_backed_by_version(cfg, vm)
+    return {
+        "name": vm.golden.name,
+        "declared": vm.golden.version,           # None == "latest"
+        "resolved": resolved,
+        "version": resolved,                     # legacy alias for older UI
+        "overlay_backed_by": overlay_v,
+        "available": available,
+        "newer_available": (
+            overlay_v is not None and bool(available) and max(available) > overlay_v
+        ) or (
+            overlay_v is None and resolved is not None
+            and bool(available) and max(available) > resolved
+        ),
+    }
+
+
 def _vm_summary(cfg: AppConfig, vm: VMConfig) -> dict:
     misconf = check_misconfigured(cfg, vm)
     running = is_running(cfg, vm) if not misconf else False
@@ -101,7 +155,7 @@ def _vm_summary(cfg: AppConfig, vm: VMConfig) -> dict:
         "running": running,
         "drift": drift,
         "vnc": vm.vnc.bind,
-        "golden": {"name": vm.golden.name, "version": vm.golden.version},
+        "golden": _golden_block(cfg, vm),
         "network": vm.network.mode,
         "has_seed": vm.seed is not None,
         "cdrom_default": str(vm.cdrom) if vm.cdrom else None,
@@ -123,12 +177,41 @@ def _vm_detail(cfg: AppConfig, vm: VMConfig) -> dict:
         "qemu_argv": argv,
         "qemu_command": render_command(argv),
     })
-
-    goldens = list_goldens(cfg)
-    versions = goldens.get(vm.golden.name, [])
-    summary["golden_versions_available"] = versions
-    summary["newer_golden_available"] = bool(versions) and max(versions) > vm.golden.version
+    # legacy alias kept so the existing UI keeps rendering until updated:
+    summary["golden_versions_available"] = summary["golden"]["available"]
+    summary["newer_golden_available"] = summary["golden"]["newer_available"]
     return summary
+
+
+def _golden_summary(state: "State", g: GoldenSpec) -> dict:
+    cfg = state.cfg
+    versions = list_goldens(cfg).get(g.name, [])
+    using = [v.name for v in cfg.vms if v.golden.name == g.name]
+    misconf = check_golden_misconfigured(cfg, g)
+    builds = state.builder.list_builds()
+    queued = [b for b in builds["queue"] if b["golden_name"] == g.name]
+    running = next(
+        (b for b in builds["queue"]
+         if b["golden_name"] == g.name and b["phase"] not in ("queued", "done", "error", "aborted")),
+        None,
+    )
+    return {
+        "name": g.name,
+        "install": {
+            "iso": g.install.iso,
+            "answer": g.install.answer.model_dump(mode="json"),
+            "hardware": g.install.hardware.model_dump(),
+            "disk_size": g.install.disk_size,
+            "timeout": g.install.timeout,
+            "ready": g.install.ready,
+        },
+        "versions": versions,
+        "latest_version": max(versions) if versions else None,
+        "used_by": using,
+        "misconfigured_reasons": misconf,
+        "queued_builds": queued,
+        "running_build": running,
+    }
 
 
 async def _stream_response(events) -> StreamingResponse:
@@ -245,7 +328,59 @@ def create_app(state: State) -> FastAPI:
 
     @app.get("/api/goldens")
     def goldens():
+        # If any goldens: specs are declared, return rich per-golden info.
+        # Otherwise fall back to the legacy { name: [v1, v2, ...] } shape.
+        if state.cfg.goldens:
+            return [_golden_summary(state, g) for g in state.cfg.goldens]
         return list_goldens(state.cfg)
+
+    @app.post("/api/goldens/{name}/build")
+    async def build_golden(name: str):
+        if state.cfg.builder is None:
+            raise HTTPException(status_code=400, detail="no builder configured")
+        try:
+            bs = await state.builder.enqueue(name)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"unknown golden: {name}")
+        return bs.snapshot()
+
+    @app.get("/api/builds")
+    def list_builds():
+        return state.builder.list_builds()
+
+    @app.get("/api/builds/{build_id}")
+    def get_build(build_id: str):
+        bs = state.builder.get(build_id)
+        if bs is None:
+            raise HTTPException(status_code=404, detail="unknown build")
+        return bs.snapshot()
+
+    @app.get("/api/builds/{build_id}/stream")
+    async def stream_build(build_id: str):
+        bs = state.builder.get(build_id)
+        if bs is None:
+            raise HTTPException(status_code=404, detail="unknown build")
+
+        async def gen():
+            try:
+                async for ev in state.builder.subscribe(build_id):
+                    yield (json.dumps(ev) + "\n").encode()
+            except KeyError:
+                return
+
+        return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+    @app.delete("/api/builds/{build_id}")
+    async def cancel_build(build_id: str):
+        if await state.builder.cancel(build_id):
+            return {"status": "cancelled"}
+        raise HTTPException(status_code=409, detail="build not in queued state")
+
+    @app.post("/api/builds/{build_id}/abort")
+    async def abort_build(build_id: str):
+        if await state.builder.abort(build_id):
+            return {"status": "aborting"}
+        raise HTTPException(status_code=409, detail="build not running")
 
     @app.post("/api/reload-config")
     def reload_config():
@@ -254,6 +389,14 @@ def create_app(state: State) -> FastAPI:
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"config invalid: {e}")
         return summary
+
+    @app.on_event("startup")
+    async def _start_builder():
+        await state.builder.start()
+
+    @app.on_event("shutdown")
+    async def _stop_builder():
+        await state.builder.stop()
 
     @app.get("/")
     def root():

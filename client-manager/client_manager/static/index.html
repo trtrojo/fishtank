@@ -16,19 +16,55 @@
     </header>
 
     <main>
-        <table id="vm-table">
-            <thead>
-                <tr>
-                    <th>Name</th>
-                    <th>Status</th>
-                    <th>Golden</th>
-                    <th>Network</th>
-                    <th>VNC</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody id="vm-tbody"></tbody>
-        </table>
+        <section id="goldens-section" class="hidden">
+            <h2 class="section-title">Goldens</h2>
+            <table id="goldens-table">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Latest</th>
+                        <th>Versions</th>
+                        <th>Used by</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="goldens-tbody"></tbody>
+            </table>
+        </section>
+
+        <section id="builds-section" class="hidden">
+            <h2 class="section-title">Build queue</h2>
+            <table id="builds-table">
+                <thead>
+                    <tr>
+                        <th>Golden</th>
+                        <th>Target</th>
+                        <th>Phase</th>
+                        <th>Started</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="builds-tbody"></tbody>
+            </table>
+        </section>
+
+        <section>
+            <h2 class="section-title">VMs</h2>
+            <table id="vm-table">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Status</th>
+                        <th>Golden</th>
+                        <th>Network</th>
+                        <th>VNC</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="vm-tbody"></tbody>
+            </table>
+        </section>
 
         <div id="detail-panel" class="hidden">
             <button id="detail-close">&times;</button>

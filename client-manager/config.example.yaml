@@ -21,10 +21,71 @@ defaults:
 
 events_log: ./events.log            # one JSON line per lifecycle event
 
+# Golden-image builder. Required iff any goldens: entries exist below.
+# The vnc.bind here must match the predefined `builder` entry in the
+# remote-multiplexer's vnc_servers.yaml. The password must be ≤8 chars —
+# QEMU silently truncates VNC passwords beyond that.
+builder:
+  workdir: /var/lib/cm/builds       # transient build qcow2s + pidfiles + qmp sockets
+  vnc:
+    bind: 127.0.0.1:5999
+    password: bldr-r0k              # 8 chars max; not real security, just a slot guard
+
+# Golden image specs: how to mint each named image. The qcow2 artifacts
+# live under paths.goldens/<name>/v<N>.qcow2 once built. VMs reference
+# goldens by name (latest) or {name, version} (pinned) — see below.
+goldens:
+  - name: winxp
+    install:
+      iso: winxp-sp3.iso                                       # under paths.isos
+      answer:
+        path: /var/lib/cm/seeds/winxp-golden-install.img       # winnt.sif + deploy.cab floppy
+        type: floppy
+      hardware:
+        ram: 1G
+        cpus: 1
+      disk_size: 20G
+      ready: shutdown               # build is done when the VM powers itself off
+      timeout: 5400                 # seconds; force-fail after this
+
 vms:
-  - name: accounting1
+  - name: reception1
     vnc:
       bind: 127.0.0.1:5910
+    hardware:
+      ram: 2G
+      cpus: 1
+    golden: winxp                   # short form → tracks latest mint
+    seed:
+      path: /var/lib/cm/seeds/reception1.img
+      type: floppy                  # floppy | cdrom
+    network:                        # mandatory, no default
+      mode: mcast                   # none | user | tap | mcast
+      mcast: 230.0.0.1:1234         # required when mode=mcast (host:port)
+      localaddr: 127.0.0.1          # bind sends/recvs here; default 127.0.0.1
+      mac:    "52:54:00:11:11:10"   # required when mode=mcast or tap
+
+  - name: accounting1
+    vnc:
+      bind: 127.0.0.1:5911
+    hardware:
+      ram: 4G
+      cpus: 2
+    golden:                         # object form → pinned to a specific version
+      name: winxp
+      version: 1
+    seed:
+      path: /var/lib/cm/seeds/accounting1.img
+      type: floppy
+    cdrom: /var/lib/cm/isos/winxp-tools.iso   # optional; default mount
+    network:
+      mode: mcast
+      mcast: 230.0.0.1:1234
+      mac:    "52:54:00:11:11:11"
+
+  - name: accounting2
+    vnc:
+      bind: 127.0.0.1:5912
     hardware:
       ram: 4G
       cpus: 2
@@ -32,13 +93,12 @@ vms:
       name: winxp
       version: 1
     seed:
-      path: /var/lib/cm/seeds/accounting1.img
-      type: floppy                  # floppy | cdrom
-    cdrom: /var/lib/cm/isos/winxp-tools.iso   # optional; default mount
-    network:                        # mandatory, no default
-      mode: tap                     # none | user | tap
-      bridge: br-untrusted            # required when mode=tap
-      mac:    "52:54:00:11:11:01"
+      path: /var/lib/cm/seeds/accounting2.img
+      type: floppy
+    network:
+      mode: mcast
+      mcast: 230.0.0.1:1234
+      mac:    "52:54:00:11:11:12"
 
   - name: sales1
     vnc:
@@ -47,11 +107,11 @@ vms:
       ram: 4G
       cpus: 2
     golden:
-      name: win10-sysprepped
-      version: 3
+      name: winxp
+      version: 1
     seed:
-      path: /var/lib/cm/seeds/sales1.iso
-      type: cdrom
+      path: /var/lib/cm/seeds/sales1.img
+      type: floppy
     network:
       mode: user                    # SLIRP NAT
       restrict: true                # block guest from reaching host RFC1918
@@ -61,14 +121,85 @@ vms:
       - -device                     # — escape hatch for flags not in the schema
       - usb-host,vendorid=0x046d,productid=0xc52b
 
-  - name: airgapped1
+  - name: sales2
     vnc:
-      bind: 127.0.0.1:5920
+      bind: 127.0.0.1:5914
+    hardware:
+      ram: 4G
+      cpus: 2
+    golden:
+      name: winxp
+      version: 1
+    seed:
+      path: /var/lib/cm/seeds/sales2.img
+      type: floppy
+    network:
+      mode: mcast
+      mcast: 230.0.0.1:1234
+      mac:    "52:54:00:11:11:14"
+
+  - name: domaincontroller1
+    vnc:
+      bind: 127.0.0.1:5915
+    hardware:
+      ram: 4G
+      cpus: 2
+    golden:
+      name: win2k3
+      version: 1
+    seed:
+      path: /var/lib/cm/seeds/domaincontroller1.img
+      type: floppy
+    network:
+      mode: mcast
+      mcast: 230.0.0.1:1234
+      mac:    "52:54:00:11:11:15"
+
+  - name: hr1
+    vnc:
+      bind: 127.0.0.1:5916
     hardware:
       ram: 2G
       cpus: 1
     golden:
       name: winxp
       version: 1
+    seed:
+      path: /var/lib/cm/seeds/hr1.img
+      type: floppy
+    network:
+      mode: mcast
+      mcast: 230.0.0.1:1234
+      mac:    "52:54:00:11:11:16"
+
+  - name: engineering1
+    vnc:
+      bind: 127.0.0.1:5917
+    hardware:
+      ram: 4G
+      cpus: 2
+    golden:
+      name: winxp
+      version: 1
+    seed:
+      path: /var/lib/cm/seeds/engineering1.img
+      type: floppy
+    network:
+      mode: tap                     # legacy host-bridge mode kept for reference
+      bridge: br-untrusted          # required when mode=tap (host bridge name)
+      mac:    "52:54:00:11:11:17"
+
+  - name: legal1
+    vnc:
+      bind: 127.0.0.1:5918
+    hardware:
+      ram: 2G
+      cpus: 1
+    golden:
+      name: winxp
+      version: 1
+    seed:
+      path: /var/lib/cm/seeds/legal1.img
+      type: floppy
     network:
       mode: none                    # no NIC at all

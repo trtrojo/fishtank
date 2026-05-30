@@ -17,7 +17,7 @@
 
   .wall {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     grid-template-rows: repeat(2, 1fr);
     gap: 4px;
     padding: 4px;
@@ -30,18 +30,35 @@
     overflow: hidden;
     min-width: 0;
     min-height: 0;
+    position: relative;
+  }
+
+  .cell.builder { outline: 1px solid #4a6088; }
+  .cell.builder::after {
+    content: 'BUILDER';
+    position: absolute;
+    top: 4px; left: 4px;
+    font-size: 0.65em;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #80c0ff;
+    background: rgba(0, 0, 0, 0.6);
+    padding: 0.1em 0.4em;
+    border-radius: 2px;
+    pointer-events: none;
   }
 </style>
 </head>
 <body>
 
 <div class="wall">
-  <div class="cell" id="v-reception"></div>
+  <div class="cell" id="v-reception1"></div>
   <div class="cell" id="v-accounting1"></div>
   <div class="cell" id="v-accounting2"></div>
   <div class="cell" id="v-sales1"></div>
   <div class="cell" id="v-sales2"></div>
   <div class="cell" id="v-domaincontroller1"></div>
+  <div class="cell builder" id="v-builder"></div>
 </div>
 
 <script src="/static/vnc-viewer.js"></script>
@@ -53,12 +70,13 @@
   // Session ids must exist on the proxy (predefined in YAML or created
   // via POST /sessions).
   const SESSIONS = [
-    'reception',
+    'reception1',
     'accounting1',
     'accounting2',
     'sales1',
     'sales2',
     'domaincontroller1',
+    'builder',
   ];
 
   const viewers = SESSIONS.map((id) =>

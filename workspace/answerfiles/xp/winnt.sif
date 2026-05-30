@@ -1,0 +1,92 @@
+;SetupMgrTag
+[Data]
+    AutoPartition=1
+    MsDosInitiated="0"
+    UnattendedInstall="Yes"
+    floppyless="1"
+
+[Unattended]
+    UnattendMode=FullUnattended
+    OemSkipEula=Yes
+    OemPreinstall=No
+    TargetPath=\WINDOWS
+    FileSystem=LeaveAlone
+    WaitForReboot=No
+    DriverSigningPolicy=Ignore
+    NonDriverSigningPolicy=Ignore
+    Repartition=Yes
+
+[GuiUnattended]
+    AdminPassword="HackThePlanet!"
+    EncryptedAdminPassword=NO
+    AutoLogon=Yes
+    AutoLogonCount=1
+    OEMSkipRegional=1
+    TimeZone=35
+    OemSkipWelcome=1
+
+[UserData]
+    ProductKey=MRX3F-47B9T-2487J-KWKMF-RPWBY
+    FullName="IT Department"
+    OrgName="Ellingson Mineral Corporation"
+    ComputerName=WINXP-TEST
+
+[RegionalSettings]
+    LanguageGroup=1
+    Language=00000409
+    SystemLocale=00000409
+    UserLocale=00000409
+    InputLocale=0409:00000409
+
+[Identification]
+    JoinWorkgroup=WORKGROUP
+;   ; --- Domain join (uncomment and remove JoinWorkgroup above to use) ---
+;   JoinDomain=ELLINGSON
+;   DomainAdmin=DOMAIN_JOIN_USER
+;   DomainAdminPassword=ChangeMe
+;   ; Optional: pre-stage the computer object in a specific OU
+;   MachineObjectOU="OU=Workstations,DC=ellingson,DC=local"
+;   ; Optional: create the computer account during join (needs rights)
+;   CreateComputerAccountInDomain=Yes
+
+[Networking]
+    InstallDefaultComponents=Yes
+
+[Display]
+    BitsPerPel=32
+    Xresolution=1024
+    YResolution=768
+    Vrefresh=60
+
+[Components]
+    msmsgs=off
+    msnexplr=off
+
+[SystemFileProtection]
+    SFCQuota=0
+
+[Shell]
+    DefaultStartPanelOff=No
+    DefaultThemesOff=No
+
+[TerminalServices]
+    AllowConnections=1
+
+;   ; --- Windows Firewall (XP SP2+). Uncomment a profile block to apply. ---
+;   ; Turn the firewall OFF entirely:
+;   [WindowsFirewall]
+;       Profiles=WindowsFirewall.TurnOffFirewall
+;   [WindowsFirewall.TurnOffFirewall]
+;       Mode=0
+;
+;   ; Or: leave firewall ON with exceptions for RDP, file sharing, ping
+;   [WindowsFirewall]
+;       Profiles=WindowsFirewall.Standard
+;   [WindowsFirewall.Standard]
+;       Mode=1
+;       Exceptions=WindowsFirewall.Exceptions
+;       AllowFileAndPrint=1
+;       AllowRemoteDesktop=1
+;       AllowICMPSetting=8
+;   [WindowsFirewall.Exceptions]
+;       Type=1
