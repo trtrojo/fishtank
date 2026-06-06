@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Junior Sysadmin</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <h1>Junior Sysadmin</h1>
+        <button id="refresh" type="button">Refresh</button>
+      </header>
+
+      <section class="panel">
+        <h2>Projects</h2>
+        <form id="project-form" class="inline-form">
+          <input id="project-name" name="name" placeholder="Project name"
+                 autocomplete="off" required />
+          <button type="submit">Create</button>
+        </form>
+        <ul id="projects" class="list"></ul>
+      </section>
+
+      <section class="panel">
+        <h2 id="events-title">Events</h2>
+        <ul id="events" class="list"></ul>
+      </section>
+    </main>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
