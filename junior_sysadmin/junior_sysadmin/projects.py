@@ -88,7 +88,12 @@ def delete_project(workspace_root: Path, slug: str, index: Index,
         raise ProjectNotFoundError(slug)
     now = now_iso or utcnow_iso()
     # Record the destructive op in the index before the lab dir (and its
-    # per-lab log) is removed.
+    # per-lab log) is removed. NOTE (M0): deleting a project removes its
+    # directory and its event history with it (the portable lab-folder model:
+    # deleting the folder is the delete). This delete event is therefore a
+    # within-session convenience only -- it has no surviving source, so a
+    # later index.rebuild() (e.g. on next startup) drops it. Durable
+    # cross-lab lifecycle auditing is deferred past M0.
     index.ingest_event(slug, Event(
         id=new_id("evt"), correlation_id=new_id("cor"), timestamp=now,
         severity="warning", actor="operator", target_type="project",
