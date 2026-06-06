@@ -17,6 +17,425 @@ Example:
 - Cattle: `winxp_corp_01`, `winxp_corp_02`
 - Management VM: `mgmt01`
 
+## Plan Hardening Scope
+
+This section captures the operational points and future potentials that must be
+settled before implementation starts. It does not expand v1 scope; it makes the
+current scope testable and recoverable.
+
+Handled points:
+
+- Lifecycle states and allowed transitions for every stateful resource.
+- Partial-failure behavior for disk, runtime, identity media, import, and
+  snapshot operations.
+- Local safety boundaries for host paths, imported files, QEMU arguments,
+  browser requests, and external NICs.
+- VM process, QMP, PID, console, and VNC drift or collision handling.
+- Event/audit detail for destructive, failed, cleanup, and lab-boundary actions.
+- Storage/import policy for copy/reference behavior, allowed types, size
+  checks, duplicate handling, and path traversal prevention.
+- Destructive confirmation rules that name affected and preserved artifacts.
+- Performance targets and validation methods for common reads and long-running
+  operations.
+- Deferred potentials that should not accidentally enter v1.
+
+V1 boundaries preserved:
+
+- Cattle remain disposable overlays backed by Golden Profiles.
+- Golden Profile artifacts remain immutable after cattle are created.
+- Per-cattle network editing is deferred.
+- Bridge/tap mode uses existing host networking and never creates host bridges.
+- Management VM snapshots are stopped-only external qcow2 chains.
+- Live RAM/device-state snapshots and snapshot chain merge/rebase are deferred.
+- Multi-user authentication/authorization is deferred; v1 remains trusted local
+  loopback.
+- Guest OS desktop resolution automation is deferred; v1 manages console/viewer
+  preference only.
+
+## Failure Taxonomy
+
+All operations must map failures into one of these outcomes:
+
+- **Blocked**: The operation did not start because preflight checks failed. No
+  artifacts are changed. The UI shows the blocking reason.
+- **Retryable**: The operation stopped before changing durable state or after
+  rolling back temporary changes. The operator can retry without cleanup.
+- **Recoverable**: The operation changed some durable state but preserved the
+  last known-good artifact. The operator can retry, inspect, or restore.
+- **Cleanup-needed**: The operation left temporary or orphaned files that are not
+  active runtime artifacts. The UI exposes cleanup and records an event.
+- **Terminal**: The requested action completed and no automatic retry is
+  expected.
+- **Unknown**: Recorded state cannot be trusted until reconciled against process
+  state, QMP reachability, and expected files.
+
+## Operator Recovery Actions
+
+Failure and unknown states must expose one clear next action:
+
+- **Retry**: Run the same operation again after transient failure.
+- **Inspect**: Show logs, event history, QMP/PID details, and affected paths.
+- **Clean up**: Remove temporary or orphaned artifacts that are not preserved.
+- **Restore**: Return to a last known-good active disk, snapshot, or builder
+  disk when available.
+- **Leave unchanged**: Preserve the current artifact and record that no cleanup
+  was performed.
+- **Explicit delete**: Delete a persistent disk or preserved artifact only after
+  a separate destructive confirmation.
+
+## Lifecycle States
+
+State tables are the source of truth for API validation, UI controls, and tests.
+
+### Projects
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `active` | create profile, create management VM, view events, update project network when no VMs are running | delete workspace in v1 | `archived` if added later | inspect |
+| `blocked` | inspect, view events | create runtime artifacts | `active` after issue resolved | retry or inspect |
+
+### Golden Profiles
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `draft` | edit settings, configure identity media, start build, delete profile | spawn cattle | `building`, `deleted` | retry |
+| `building` | open console, stop build, inspect events | finalize, spawn cattle, mutate disk settings | `build-stopped`, `build-failed` | inspect |
+| `build-stopped` | finalize, restart build, delete build | spawn cattle until finalized | `finalizing`, `building` | retry |
+| `finalizing` | inspect progress | edit settings, spawn cattle, delete disk | `finalized`, `finalize-failed` | inspect |
+| `finalized` | spawn cattle, update launch-safe defaults, clone/refinalize | disk-affecting edits | `locked` after cattle creation | inspect |
+| `locked` | clone/refinalize, update launch-safe defaults | disk-affecting edits, identity-defining edits | `locked` | clone |
+| `finalize-failed` | retry finalize, inspect, clean up temp output | spawn cattle | `finalizing`, `build-stopped` | retry or clean up |
+
+### Profile Builds
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `created` | start, delete | finalize | `running`, `deleted` | retry |
+| `running` | open console, request graceful stop, runtime destroy | finalize, delete builder disk | `stopping`, `failed`, `stopped` | inspect |
+| `stopping` | inspect, force stop after timeout | finalize until stopped | `stopped`, `failed` | force stop |
+| `stopped` | finalize, restart, delete | open active console | `finalizing`, `running`, `deleted` | retry |
+| `failed` | inspect, retry start, clean up runtime files | finalize until stopped cleanly | `running`, `cleanup-needed` | inspect or clean up |
+| `unknown` | reconcile, inspect | start, finalize, delete | `running`, `stopped`, `failed` | reconcile |
+
+### Cattle Batches
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `previewed` | deploy, regenerate preview | start VMs | `deploying` | retry |
+| `deploying` | inspect progress | second deploy, delete profile | `deployed`, `partial-failure`, `failed` | inspect |
+| `deployed` | start cattle, destroy batch, view generated artifacts | edit backing profile disk | `destroying`, `partial-failure` | inspect |
+| `partial-failure` | inspect, retry missing VMs, clean up failed items | start missing VMs | `deployed`, `cleanup-needed` | retry or clean up |
+| `destroying` | inspect progress | start VMs, deploy again | `destroyed`, `cleanup-needed` | inspect |
+| `destroyed` | view events | start VMs | terminal | inspect |
+
+### Cattle VMs
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `created` | start, runtime destroy, edit launch-safe overrides | per-VM network edit | `starting`, `destroying` | retry |
+| `starting` | inspect, open console when ready | second start, reload | `running`, `failed`, `unknown` | inspect |
+| `running` | open console, request stop, save next-start launch override | reload, delete overlay directly | `stopping`, `unknown` | inspect |
+| `stopping` | inspect, force stop after timeout | start | `stopped`, `failed` | force stop |
+| `stopped` | start, reload from golden, runtime destroy, edit launch-safe overrides | per-VM network edit | `starting`, `reloading`, `destroying` | retry |
+| `reloading` | inspect progress | start, destroy | `stopped`, `cleanup-needed` | restore or clean up |
+| `destroying` | inspect progress | start, reload | `destroyed`, `cleanup-needed` | clean up |
+| `destroyed` | view events | start | terminal | inspect |
+| `unknown` | reconcile, inspect | start, reload, destroy | `running`, `stopped`, `failed` | reconcile |
+
+### First-Boot Identity Media
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `not-generated` | generate, preview variables | attach | `generated`, `failed` | retry |
+| `generated` | attach on first boot, inspect contents | regenerate after first boot without confirmation | `attached`, `failed` | inspect |
+| `attached` | mark first boot observed, detach on next boot policy if configured | destructive regenerate | `first-boot-observed`, `unknown` | inspect |
+| `first-boot-observed` | preserve, inspect, explicit regenerate for future boot | automatic attach | terminal | leave unchanged |
+| `failed` | inspect, retry generate, clean up partial image | attach | `generated`, `cleanup-needed` | retry or clean up |
+| `unknown` | inspect, mark observed manually, preserve | automatic delete | `generated`, `first-boot-observed` | inspect |
+
+### Management VMs
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `draft` | edit settings, import/create disk, delete definition | start without active disk | `stopped`, `import-failed` | retry |
+| `stopped` | start, edit settings, snapshot, restore snapshot, runtime destroy, explicit disk delete | create live snapshot | `starting`, `snapshotting`, `restoring`, `destroying` | retry |
+| `starting` | inspect, open console when ready | second start, snapshot | `running`, `failed`, `unknown` | inspect |
+| `running` | open console, request stop, runtime destroy | snapshot, restore snapshot, disk delete | `stopping`, `unknown` | inspect |
+| `stopping` | inspect, force stop after timeout | start, snapshot | `stopped`, `failed` | force stop |
+| `snapshotting` | inspect progress | start, restore, delete disk | `stopped`, `snapshot-failed` | inspect |
+| `restoring` | inspect progress | start, snapshot, delete selected snapshot | `stopped`, `restore-failed` | restore or inspect |
+| `destroying` | inspect progress | start | `stopped`, `cleanup-needed` | clean up |
+| `unknown` | reconcile, inspect | start, snapshot, restore, delete disk | `running`, `stopped`, `failed` | reconcile |
+
+### Management VM Snapshots
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `available` | restore when VM stopped, delete if no dependents, inspect | restore while VM running | `restoring`, `deleted` | inspect |
+| `current-parent` | restore, inspect | delete while active disk depends on it | `available` when new parent selected | inspect |
+| `protected` | restore, inspect | delete | `available` if unprotected later | inspect |
+| `delete-blocked` | inspect dependents | delete | `available` after dependents removed | inspect |
+| `unknown` | inspect chain, reconcile paths | restore, delete | `available`, `delete-blocked` | reconcile |
+
+### Runtime Sessions
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `allocated` | start QEMU, reserve VNC/QMP/PID paths | allocate duplicate ports | `running`, `failed` | retry |
+| `running` | QMP commands, console attach, stop | delete runtime files directly | `stopping`, `exited`, `unknown` | inspect |
+| `exited` | collect exit status, clean runtime files | send QMP command | `stopped`, `failed` | clean up |
+| `stale` | inspect, clean up runtime files after verification | assume running | `stopped`, `unknown` | clean up |
+| `unknown` | reconcile PID, QMP, process command line, and expected paths | start another process | `running`, `stale`, `stopped` | reconcile |
+
+### Console Sessions
+
+| State | Allowed Operations | Blocked Operations | Next States | Recovery |
+|-------|--------------------|--------------------|-------------|----------|
+| `allocated` | open browser console, proxy/connect VNC | allocate same port to another VM | `active`, `failed` | retry |
+| `active` | view console, disconnect | delete backing VM disk | `disconnected`, `stale` | inspect |
+| `disconnected` | reconnect while VM running, clean session | assume VM stopped | `active`, `released` | retry |
+| `stale` | inspect, clean up console files | reconnect without validation | `released`, `active` | clean up |
+| `released` | allocate again | reconnect old token/session | terminal | retry |
+
+## Restart and Drift Reconciliation
+
+On application startup and before any runtime-changing operation, Junior
+Sysadmin reconciles recorded runtime state against host reality:
+
+- If PID exists, process exists, command line matches expected QEMU binary and
+  VM identifiers, and QMP responds, state becomes `running`.
+- If PID exists but no process exists, runtime session becomes `stale`; VM state
+  becomes `unknown` until runtime files are cleaned or events are inspected.
+- If QMP socket exists but does not respond, state becomes `unknown`; controls
+  allow inspect and force cleanup, not start.
+- If process exists but command line does not match the VM record, it is not
+  treated as owned by Junior Sysadmin.
+- If recorded state is `running` but no matching process exists, VM state
+  becomes `stopped` only after stale runtime files are removed or marked stale.
+- Reconciliation emits an event with prior state, observed state, final state,
+  affected runtime files, and remediation.
+- Reconciliation never deletes persistent disks, Golden Profile qcow2 files,
+  generated identity media, or snapshots.
+
+## Artifact Operation Safety
+
+All disk-affecting operations run these preflight checks before changing
+durable state:
+
+- Normalize paths and verify they remain inside the configured workspace unless
+  the operation explicitly imports a referenced host file.
+- Verify required input files exist and are regular files where expected.
+- Estimate free space for output artifacts and temporary files.
+- Verify resource lifecycle state permits the operation.
+- Verify locks: locked Golden Profiles reject disk-affecting edits.
+- Verify snapshot dependencies before restore/delete.
+- Verify no conflicting runtime operation is active for the same VM, profile,
+  batch, or snapshot.
+- Create a correlation ID and start event before the first durable change.
+
+Operation safety rules:
+
+| Operation | Atomicity Boundary | Partial Failure State | Preserved Artifacts | Recovery |
+|-----------|--------------------|-----------------------|---------------------|----------|
+| Golden finalization | Final qcow2 path is registered on the profile | `finalize-failed` | builder disk, prior finalized disk if any | retry finalize or clean temp output |
+| Identity media generation | Generated image path is registered to VM/profile | `failed` or `cleanup-needed` | source templates and prior generated image | retry generate or clean partial image |
+| Cattle preview | Preview is returned to UI | blocked/retryable only | profile and workspace unchanged | retry preview |
+| Cattle deploy | VM record and overlay are both registered for each VM | `partial-failure` | Golden Profile, successful overlays, identity templates | retry missing VMs or clean failed items |
+| Cattle runtime destroy | QEMU stopped and overlay deletion started | `cleanup-needed` | Golden Profile, profile settings, project, generated identity media, events | retry destroy or clean runtime files |
+| Cattle reload | replacement overlay registered | `cleanup-needed` | Golden Profile and previous state until replacement is active | restore previous overlay if retained or retry |
+| Management disk import | active disk path registered | `import-failed` | source import file | retry import or clean partial copy |
+| Snapshot create | snapshot disk registered and new active overlay created | `snapshot-failed` | previous active disk | retry snapshot or restore active disk pointer |
+| Snapshot restore | new active overlay registered from selected snapshot | `restore-failed` | selected snapshot disk and prior active disk until switch | restore prior active disk or retry |
+| Snapshot delete | dependency check passes and snapshot path removal starts | `cleanup-needed` | dependent snapshots and active disk | retry delete or inspect dependents |
+| Explicit disk delete | operator confirms exact disk path | terminal or `cleanup-needed` | unrelated VM definition and events | retry delete or leave unchanged |
+
+Batch operations record both per-item and aggregate status. If a cattle deploy
+creates overlays for some VMs and fails for others, successful VMs remain
+visible, failed items are marked with remediation, and cleanup never removes
+successful overlays silently.
+
+## Local Security and Import Boundaries
+
+Junior Sysadmin v1 is a trusted local tool bound to loopback. It is not a
+multi-user service, but host-powerful operations still need strict boundaries:
+
+- HTTP service and console access bind to `127.0.0.1` by default.
+- Browser requests are same-origin by default. Cross-origin use is rejected
+  unless a future feature adds explicit configuration.
+- Host paths are normalized before validation. `..`, symlink escapes, and paths
+  outside the project workspace are rejected for generated artifacts.
+- Imports can copy from user-selected host paths into the project workspace.
+  Referenced imports are allowed only when the plan explicitly calls them out
+  and records the original absolute path.
+- Allowed import types in v1: `.iso`, `.qcow2`, `.qcow`, `.img`, `.flp`,
+  `.vfd`, `.xml`, `.inf`, `.sif`, `.txt`, `.cmd`, `.bat`, `.reg`, `.ps1`, and
+  `.ini` when used as identity or install media inputs.
+- Unsupported file extensions are rejected before copy/registration.
+- Imports check source readability, destination free space, duplicate names,
+  and destination path collision. Duplicates use a deterministic suffix or are
+  rejected with a clear message.
+- Invalid imports leave existing records and artifacts unchanged.
+- QEMU extra args are stored as structured tokens, not shell strings.
+- QEMU args that request host path passthrough, host networking, privilege
+  escalation, arbitrary monitor sockets, or device access outside the project
+  require explicit confirmation or are rejected in v1.
+- Shell interpolation, command separators, and wrapper commands are rejected in
+  QEMU binary and extra-arg fields.
+
+## Destructive and Boundary-Crossing Confirmations
+
+The UI must show a confirmation before actions that delete files, replace active
+disk pointers, cross the isolated lab boundary, or finalize immutable artifacts.
+
+Each confirmation states:
+
+- Operation name.
+- Target resource name and type.
+- Affected artifacts.
+- Preserved artifacts.
+- Whether the action is retryable.
+- Whether cleanup may be needed.
+- Lab-boundary warning when external NICs are involved.
+
+Actions requiring confirmation:
+
+- Runtime destroy for cattle and management VMs.
+- Explicit persistent disk deletion.
+- Snapshot restore and snapshot deletion.
+- Golden finalization.
+- Batch cattle deploy/destroy.
+- Bridge/tap external NIC configuration.
+- QEMU extra args that alter host access or networking.
+
+## VM Process Management
+
+Start behavior:
+
+- A start request first reconciles existing runtime state.
+- If the VM is already `running`, start is blocked and reports the existing
+  runtime session.
+- If stale runtime files exist, start is blocked until cleanup or reconciliation
+  completes.
+- Start reserves PID, QMP, and VNC paths before launching QEMU.
+- Failed launch records stdout/stderr summary, exit status when available, and
+  remediation.
+
+Stop behavior:
+
+- Stop first attempts a graceful ACPI/QMP shutdown.
+- If the VM has not stopped within the configured timeout, the UI exposes force
+  stop.
+- Force stop terminates only the verified owned QEMU process.
+- Stop never deletes persistent management VM disks, Golden Profiles, snapshots,
+  or generated identity media.
+
+Concurrent operation behavior:
+
+- One runtime-changing operation may run per VM at a time.
+- One disk-affecting operation may run per profile, batch, VM, or snapshot chain
+  at a time.
+- Conflicting requests return a blocked state with the active correlation ID.
+
+Runtime destroy behavior:
+
+- Runtime destroy stops QEMU, cleans verified PID/QMP/console runtime files, and
+  then applies VM-type preservation rules.
+- Cattle runtime destroy deletes disposable overlays but preserves Golden
+  Profiles, project definitions, identity templates, generated identity media,
+  and events.
+- Management VM runtime destroy preserves the persistent active disk and VM
+  definition.
+
+## Console and VNC Handling
+
+- VNC listens on loopback by default.
+- VNC ports are allocated from a configured project range and checked for
+  availability immediately before QEMU launch.
+- If the preferred port is in use, allocation retries within the project range.
+- If no port is available, VM start is blocked before launch and records an
+  event.
+- Console sessions are tied to a VM/runtime correlation ID.
+- Browser console access may be proxied by the app or connected directly to a
+  loopback endpoint, but the chosen mode is recorded in the VM event stream.
+- Console sessions expire when QEMU exits, runtime destroy completes, or stale
+  runtime cleanup releases the session.
+- Stale console files can be cleaned without deleting persistent disks.
+
+## Event and Audit Model
+
+Events support dashboard status, recovery, and audit review.
+
+Event fields:
+
+- `id`
+- `correlation_id`
+- `severity`: `info`, `warning`, `error`, `critical`
+- `actor`: `local-operator` or `system`
+- `target_type`
+- `target_id`
+- `operation`
+- `status`: `started`, `progress`, `succeeded`, `failed`, `blocked`,
+  `cleanup-needed`, `reconciled`
+- `message`
+- `affected_artifacts`
+- `preserved_artifacts`
+- `remediation`
+- `created_at`
+
+Event rules:
+
+- Every destructive or lab-boundary action emits an event.
+- Every partial failure emits an event with affected and preserved artifacts.
+- Reconciliation emits an event when recorded state changes.
+- Long-running operations emit progress or status events.
+- Event queries can filter by project, severity, target type/id, operation,
+  status, and time range.
+- Project dashboards show recent events without scanning disk artifacts.
+- V1 retains events indefinitely unless an explicit future retention feature is
+  added. The UI may paginate/filter to keep dashboards responsive.
+
+## Performance Targets and Validation
+
+Targets are measured on a typical local project with up to 10 Golden Profiles,
+10 active profile builds, 10 cattle batches, 100 cattle VMs, 20 management VMs,
+100 snapshots, and 10,000 events.
+
+| Workflow | Target | Measurement |
+|----------|--------|-------------|
+| Project dashboard visible state | Initial visible data in under 1 second | manual acceptance or automated UI timing |
+| VM list rendering | 120 VMs visible/filterable in under 1 second | automated or manual timing |
+| Event retrieval | 100 most recent filtered events in under 500 ms | integration timing |
+| Cattle preview | 100 generated names/MACs/VNC ports/paths in under 1 second | unit or integration timing |
+| Batch deploy | UI shows progress within 1 second and updates at least every 5 seconds | manual acceptance with mocked QEMU/file ops |
+| Golden finalization | UI remains responsive and emits progress/status events | manual acceptance |
+| Snapshot restore | UI remains responsive and emits progress/status events | manual acceptance |
+| Import operations | UI remains responsive and reports copy/register progress | manual acceptance |
+
+Fallback behavior:
+
+- Long-running disk and VM operations run in background work units.
+- If a target is exceeded, the UI still shows current status, correlation ID,
+  and recent progress event.
+- Performance regressions are validated through quickstart checks or automated
+  tests once implementation exists.
+
+## Deferred Potentials
+
+These are known future pressures and are intentionally deferred from v1:
+
+- **Per-cattle network editing**: deferred to preserve cattle reproducibility
+  and project network isolation.
+- **Host bridge creation**: deferred; bridge/tap mode requires existing host
+  networking.
+- **Live memory/device-state snapshots**: deferred; snapshots are stopped-only
+  external qcow2 chains.
+- **Snapshot chain merge/rebase**: deferred; v1 preserves visible chain
+  artifacts and dependency checks.
+- **Multi-user authentication and authorization**: deferred; v1 remains a
+  trusted local loopback tool.
+- **Guest OS desktop resolution automation**: deferred; v1 stores console/viewer
+  preference only.
+
 ## Project Networking
 
 Each project owns one default isolated inner-VM network.
@@ -316,7 +735,9 @@ Core tables:
 - `management_vm_snapshots`
   - management vm id, name, description, disk path, parent snapshot id, created timestamp, protected flag.
 - `events`
-  - project/profile/batch/vm references, operation, status, message, timestamp.
+  - correlation id, severity, actor, target type/id, project/profile/batch/vm
+    references, operation, status, message, affected artifacts, preserved
+    artifacts, remediation, timestamp.
 
 Artifact layout:
 
@@ -462,6 +883,26 @@ Unit tests:
 - Management snapshot creation creates a new active overlay.
 - Management snapshot restore creates a new active overlay from the selected snapshot.
 - Management snapshot deletion refuses snapshots with dependents.
+- Lifecycle state transitions allow and block the documented operations for
+  projects, profiles, builds, cattle batches, cattle VMs, management VMs,
+  snapshots, identity media, runtime sessions, and console sessions.
+- Restart reconciliation maps stale PID, stale QMP, missing process, mismatched
+  process, and stopped VM cases to documented states.
+- Artifact operation preflight checks reject insufficient free space, invalid
+  paths, conflicting runtime state, locked profiles, and dependent snapshots.
+- Failure taxonomy maps blocked, retryable, recoverable, cleanup-needed,
+  terminal, and unknown outcomes to operator recovery actions.
+- Import policy rejects unsupported types, path traversal, symlink escapes, and
+  duplicate destination collisions.
+- QEMU extra argument policy rejects shell-style command input and host access
+  patterns that are blocked in v1.
+- Console allocation handles preferred-port collision, exhausted port range,
+  stale session cleanup, and loopback binding.
+- Event records include severity, actor, correlation id, affected artifacts,
+  preserved artifacts, and remediation for destructive and partial-failure
+  operations.
+- Performance target checks cover cattle preview generation and event retrieval
+  using the documented scale assumptions.
 
 API tests with QEMU mocked:
 
@@ -485,6 +926,15 @@ API tests with QEMU mocked:
 - Refuse management VM snapshot restore while running.
 - Refuse deleting a snapshot with dependent overlays.
 - Reject bridge NIC without bridge name.
+- Block VM start when stale runtime files require reconciliation.
+- Block conflicting runtime-changing operations for the same VM.
+- Emit reconciliation events when recorded runtime state changes.
+- Emit audit events for bridge/tap external NIC confirmation.
+- Emit cleanup-needed events after partial artifact failures.
+- Return filtered event history by project, severity, target, operation, status,
+  and time range.
+- Report progress/status for long-running finalization, deploy, restore, and
+  import operations.
 
 Manual acceptance:
 
@@ -503,6 +953,20 @@ Manual acceptance:
 - Create a persistent management VM with inner network plus NAT.
 - Confirm cattle remain on the isolated inner network while the management VM can use its optional external NIC.
 - Shut down a management VM, create snapshot `clean-install`, boot and make changes, shut down, restore `clean-install`, and confirm the next boot uses a fresh active overlay based on that snapshot.
+- Force a cattle deploy partial failure with mocked file creation and confirm
+  successful overlays remain visible, failed items are marked, and cleanup is
+  explicit.
+- Restart the app after marking a management VM as running and confirm missing
+  QEMU process state reconciles to the documented state with an event.
+- Attempt to start a VM when its preferred VNC port is in use and confirm retry
+  or blocked behavior follows the documented console rules.
+- Attempt an import outside the workspace and confirm the UI rejects it without
+  changing records or artifacts.
+- Configure a management VM bridge/tap NIC and confirm the lab-boundary warning,
+  explicit confirmation, and audit event are shown.
+- Confirm project dashboard, VM list, event retrieval, cattle preview, and
+  long-running operation progress meet the documented performance targets or
+  record the measured variance.
 
 ## Assumptions
 

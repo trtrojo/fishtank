@@ -1,0 +1,11 @@
+# Junior Sysadmin local runtime state
+data/
+workspace/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Logs and temp files
+*.log
+*.tmp
