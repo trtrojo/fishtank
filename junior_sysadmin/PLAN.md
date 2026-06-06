@@ -347,6 +347,41 @@ remote-multiplexer), kept in v1:
   remote-guest-management gap (Gap 1) at the screen/input level; an in-guest agent
   remains the path for command execution and file collection.
 
+## Lab Control Panel (UI)
+
+The operator's main view: a command-and-control panel over the project's VMs,
+built on the console multiplexer (input/capture) and the QMP power channel.
+
+**Layout**
+
+- A **grid/wall** of all VMs in the project (slots, management VMs, and any
+  golden builder), each tile showing a live console, name, and status.
+- **Focus a tile** for full-size keyboard/mouse control plus a control bar.
+- **Scale**: unfocused tiles render cheap periodic **screenshots**; only the
+  focused VM uses the full **WebSocket stream**, so a wall of many VMs is not many
+  full video feeds.
+
+**Two control channels**
+
+- **Input (VNC)** — keyboard, mouse, and key macros, including a dedicated
+  **Ctrl+Alt+Del** button (sent via the `send-key` path, since the browser would
+  otherwise intercept it).
+- **Power (QMP)** — start (app launch), graceful shutdown (`system_powerdown`),
+  reset / hard reboot (`system_reset`), force off (`quit` / terminate the owned
+  process), and optional pause/resume (`stop` / `cont`).
+
+**Multi-VM control**
+
+- **Multi-select for bulk power**: start / stop / reset / force-off /
+  Ctrl+Alt+Del across the selected VMs at once.
+- **Input stays single-focus**: keyboard/mouse only ever reach the one focused
+  VM. Broadcast input is deliberately out of v1 (too easy to type into the wrong
+  machines); a control-lock / broadcast mode is a later option.
+
+Power actions follow the runtime and recovery rules: they act only on the
+verified owned QEMU process, never delete persistent disks, emit events, and the
+destructive ones (force off, reset) confirm first.
+
 ## Recovery and Events (lean)
 
 The point of recovery is one promise: **a crash or a failed operation never loses
@@ -587,6 +622,51 @@ All six open mechanics are now settled:
   one upstream per VM fanned out to N viewers, multiple VMs per page, plus a
   per-VM screenshot/video/input API; free-for-all input (see Console and
   Display).
+- **Lab control panel** — grid of VM tiles (screenshots for unfocused, WS stream
+  for focused), VNC input + Ctrl+Alt+Del, QMP power (start/shutdown/reset/force
+  off/pause), bulk power on multi-select, single-focus input (see Lab Control
+  Panel).
+
+## Stack and Implementation Notes
+
+Decided before build; defaults unless revised.
+
+- **Language/runtime**: Python 3.12.
+- **Server**: FastAPI + uvicorn + websockets (needed for the console WS fan-out).
+- **Frontend**: vanilla JS / HTML / CSS, no build step — matches the vendored
+  `VNCViewer`.
+- **Storage**: `lab.json` + `events.jsonl` per lab (source of truth); a global
+  SQLite index via raw `sqlite3` (no ORM), rebuildable from labs.
+- **Console**: vendored `vnc_proxy` (from remote-multiplexer); deps include
+  Pillow (framebuffer → JPEG) and websockets. Proxy auth disabled — v1 is
+  loopback-only, no auth.
+- **Answer media**: pure-Python generation — `pycdlib` for ISO, a pure-Python
+  FAT12 writer for floppy. No system tools, no installs.
+- **Runtime port**: one abstraction wrapping `qemu-img`, `qemu-system`, QMP, and
+  PID handling, so domain logic is unit-testable against a mock Runtime.
+- **Tests**: pytest — unit tests for pure logic (manifest, slug, MAC/port
+  allocation, QEMU-arg generation, snapshot-chain rules, answer-media render) and
+  flows against the mock Runtime.
+- **Host prereqs**: `qemu-system-x86_64`, `qemu-img`, and the Python deps above.
+
+## Build Roadmap
+
+Incremental milestones; M0 → M1 is the smallest slice that proves the
+architecture end to end.
+
+- **M0 — Foundation**: FastAPI skeleton; `lab.json` read/write + relative-path
+  resolution; SQLite index + rebuild; `events.jsonl`; project CRUD. No QEMU.
+- **M1 — Golden build**: blank disk → boot builder VM → live console via the
+  vendored multiplexer → finalize/seal. First real QEMU, console, and runtime
+  reconciliation.
+- **M2 — Slots**: answer-media generation → deploy (overlay + media) → boot →
+  first-boot specialization → reset.
+- **M3 — Control panel**: grid view, multi-viewer, QMP power actions,
+  Ctrl+Alt+Del, bulk power on multi-select.
+- **M4 — Management VMs + snapshots**: pet VMs + stopped-only external qcow2
+  snapshot tree.
+
+Reconciliation and the lean recovery rules are threaded through from M1 onward.
 
 ## Assumptions
 
