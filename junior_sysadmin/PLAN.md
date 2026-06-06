@@ -1,979 +1,605 @@
 # Junior Sysadmin Plan
 
-## Summary
+`junior_sysadmin` is a local, web-based manager for building and running isolated
+Windows VM labs. It is a trusted local tool bound to loopback; there is no
+multi-user auth in v1.
 
-`junior_sysadmin` is a local web-based VM manager for building and running an isolated malware-lab style environment.
+> This is the lean rewrite of the concept. The previous, larger design is kept
+> for reference in `PLAN.old.md`. Where this document and the old one disagree,
+> this one wins.
 
-The core model has three parts:
+## Core Concept
 
-- **Projects** own the workspace, isolated inner-VM network, golden profiles, cattle batches, management VMs, and event history.
-- **Golden Profiles** are finalized master VM profiles: qcow2 disk plus the settings needed to spawn disposable cattle.
-- **Cattle VMs** are disposable qcow2 overlays backed by a Golden Profile.
-- **Management VMs** are custom persistent pet VMs used for management servers, tooling, jump hosts, domain services, package mirrors, routers, or similar infrastructure.
+A lab is built from four nouns. Only the golden image and the slot have
+opinionated lifecycles; projects and runtime are deliberately stateless.
 
-Example:
+- **Project (the lab)** — a self-contained, portable directory that owns one
+  isolated network, golden images, slots, management VMs, and event history.
+- **Golden image** — a generalized, immutable master disk. Built once, then
+  sealed. The base that slots are filled from.
+- **Slot** — a durable, named place in the lab that owns a Windows *identity*
+  (hostname, MAC, answer file, optional static IP). A disposable disk (an overlay
+  on the slot's bound golden) drops into it. The slot persists; the disk is
+  throwaway.
+- **Management VM** — a traditional persistent "pet" VM (domain controller, jump
+  box, router, mirror, tooling). Has a persistent disk and snapshots.
 
-- Golden profile: `winxp_corp`
-- Cattle: `winxp_corp_01`, `winxp_corp_02`
-- Management VM: `mgmt01`
+Why slots instead of "cattle": Windows VMs carry identity baggage (SID,
+hostname, domain membership, remembered MACs). You cannot stamp out identical
+overlays on one wire — they collide. So the identity lives in the **slot**, and
+the disk inside it is what's disposable. A generalized golden is **specialized**
+per slot on first boot via that slot's answer file. This gives the
+reproducible/resettable property without the identity collisions.
 
-## Plan Hardening Scope
-
-This section captures the operational points and future potentials that must be
-settled before implementation starts. It does not expand v1 scope; it makes the
-current scope testable and recoverable.
-
-Handled points:
-
-- Lifecycle states and allowed transitions for every stateful resource.
-- Partial-failure behavior for disk, runtime, identity media, import, and
-  snapshot operations.
-- Local safety boundaries for host paths, imported files, QEMU arguments,
-  browser requests, and external NICs.
-- VM process, QMP, PID, console, and VNC drift or collision handling.
-- Event/audit detail for destructive, failed, cleanup, and lab-boundary actions.
-- Storage/import policy for copy/reference behavior, allowed types, size
-  checks, duplicate handling, and path traversal prevention.
-- Destructive confirmation rules that name affected and preserved artifacts.
-- Performance targets and validation methods for common reads and long-running
-  operations.
-- Deferred potentials that should not accidentally enter v1.
-
-V1 boundaries preserved:
-
-- Cattle remain disposable overlays backed by Golden Profiles.
-- Golden Profile artifacts remain immutable after cattle are created.
-- Per-cattle network editing is deferred.
-- Bridge/tap mode uses existing host networking and never creates host bridges.
-- Management VM snapshots are stopped-only external qcow2 chains.
-- Live RAM/device-state snapshots and snapshot chain merge/rebase are deferred.
-- Multi-user authentication/authorization is deferred; v1 remains trusted local
-  loopback.
-- Guest OS desktop resolution automation is deferred; v1 manages console/viewer
-  preference only.
-
-## Failure Taxonomy
-
-All operations must map failures into one of these outcomes:
-
-- **Blocked**: The operation did not start because preflight checks failed. No
-  artifacts are changed. The UI shows the blocking reason.
-- **Retryable**: The operation stopped before changing durable state or after
-  rolling back temporary changes. The operator can retry without cleanup.
-- **Recoverable**: The operation changed some durable state but preserved the
-  last known-good artifact. The operator can retry, inspect, or restore.
-- **Cleanup-needed**: The operation left temporary or orphaned files that are not
-  active runtime artifacts. The UI exposes cleanup and records an event.
-- **Terminal**: The requested action completed and no automatic retry is
-  expected.
-- **Unknown**: Recorded state cannot be trusted until reconciled against process
-  state, QMP reachability, and expected files.
-
-## Operator Recovery Actions
-
-Failure and unknown states must expose one clear next action:
-
-- **Retry**: Run the same operation again after transient failure.
-- **Inspect**: Show logs, event history, QMP/PID details, and affected paths.
-- **Clean up**: Remove temporary or orphaned artifacts that are not preserved.
-- **Restore**: Return to a last known-good active disk, snapshot, or builder
-  disk when available.
-- **Leave unchanged**: Preserve the current artifact and record that no cleanup
-  was performed.
-- **Explicit delete**: Delete a persistent disk or preserved artifact only after
-  a separate destructive confirmation.
-
-## Lifecycle States
+## Entities and Lifecycles
 
 State tables are the source of truth for API validation, UI controls, and tests.
+`running` is never a modeled state — see Runtime Model.
 
-### Projects
+### Project (lab)
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `active` | create profile, create management VM, view events, update project network when no VMs are running | delete workspace in v1 | `archived` if added later | inspect |
-| `blocked` | inspect, view events | create runtime artifacts | `active` after issue resolved | retry or inspect |
+No lifecycle. A project simply exists. It is a portable directory plus a
+`lab.json` manifest that owns everything below it.
 
-### Golden Profiles
+### Golden image
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `draft` | edit settings, configure identity media, start build, delete profile | spawn cattle | `building`, `deleted` | retry |
-| `building` | open console, stop build, inspect events | finalize, spawn cattle, mutate disk settings | `build-stopped`, `build-failed` | inspect |
-| `build-stopped` | finalize, restart build, delete build | spawn cattle until finalized | `finalizing`, `building` | retry |
-| `finalizing` | inspect progress | edit settings, spawn cattle, delete disk | `finalized`, `finalize-failed` | inspect |
-| `finalized` | spawn cattle, update launch-safe defaults, clone/refinalize | disk-affecting edits | `locked` after cattle creation | inspect |
-| `locked` | clone/refinalize, update launch-safe defaults | disk-affecting edits, identity-defining edits | `locked` | clone |
-| `finalize-failed` | retry finalize, inspect, clean up temp output | spawn cattle | `finalizing`, `build-stopped` | retry or clean up |
+`draft → finalizing → ready`
 
-### Profile Builds
+| State | Allowed | → Next |
+|-------|---------|--------|
+| `draft` | edit settings, boot builder & install via console (reboot freely), finalize (when the builder disk exists and is stopped), delete | `finalizing`, deleted |
+| `finalizing` | inspect progress | `ready`, or back to `draft` on failure (temp output cleaned + event) |
+| `ready` | spawn/deploy slots, clone-to-rebuild, set hardware defaults, delete (only if no slots are bound) | immutable — stays `ready` |
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `created` | start, delete | finalize | `running`, `deleted` | retry |
-| `running` | open console, request graceful stop, runtime destroy | finalize, delete builder disk | `stopping`, `failed`, `stopped` | inspect |
-| `stopping` | inspect, force stop after timeout | finalize until stopped | `stopped`, `failed` | force stop |
-| `stopped` | finalize, restart, delete | open active console | `finalizing`, `running`, `deleted` | retry |
-| `failed` | inspect, retry start, clean up runtime files | finalize until stopped cleanly | `running`, `cleanup-needed` | inspect or clean up |
-| `unknown` | reconcile, inspect | start, finalize, delete | `running`, `stopped`, `failed` | reconcile |
+- `ready` means **generalized** (for Windows, syspreped/generalized at finalize)
+  and **immutable**. Its disk is never edited in place.
+- To change a `ready` golden: clone-to-rebuild → boot the copy → edit → finalize
+  as a *new* golden.
+- A golden carries hardware **defaults** (RAM, CPU, display) that slots inherit
+  and may override.
+- The builder VM's run state lives on the runtime session, not on the golden.
 
-### Cattle Batches
+### Slot
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `previewed` | deploy, regenerate preview | start VMs | `deploying` | retry |
-| `deploying` | inspect progress | second deploy, delete profile | `deployed`, `partial-failure`, `failed` | inspect |
-| `deployed` | start cattle, destroy batch, view generated artifacts | edit backing profile disk | `destroying`, `partial-failure` | inspect |
-| `partial-failure` | inspect, retry missing VMs, clean up failed items | start missing VMs | `deployed`, `cleanup-needed` | retry or clean up |
-| `destroying` | inspect progress | start VMs, deploy again | `destroyed`, `cleanup-needed` | inspect |
-| `destroyed` | view events | start VMs | terminal | inspect |
+Bound to exactly one golden at creation (fixed binding). The golden may still be
+`draft` when the slot is defined; **deploy** requires the golden to be `ready`.
+Slots may be created empty so a whole lab topology can be laid out before any
+disk is built.
 
-### Cattle VMs
+A slot's fields split into two groups:
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `created` | start, runtime destroy, edit launch-safe overrides | per-VM network edit | `starting`, `destroying` | retry |
-| `starting` | inspect, open console when ready | second start, reload | `running`, `failed`, `unknown` | inspect |
-| `running` | open console, request stop, save next-start launch override | reload, delete overlay directly | `stopping`, `unknown` | inspect |
-| `stopping` | inspect, force stop after timeout | start | `stopped`, `failed` | force stop |
-| `stopped` | start, reload from golden, runtime destroy, edit launch-safe overrides | per-VM network edit | `starting`, `reloading`, `destroying` | retry |
-| `reloading` | inspect progress | start, destroy | `stopped`, `cleanup-needed` | restore or clean up |
-| `destroying` | inspect progress | start, reload | `destroyed`, `cleanup-needed` | clean up |
-| `destroyed` | view events | start | terminal | inspect |
-| `unknown` | reconcile, inspect | start, reload, destroy | `running`, `stopped`, `failed` | reconcile |
+- **Identity (durable; `reset` preserves all of this):** hostname/name, MAC,
+  answer file, optional role label, golden binding. (No static IP — addressing is
+  via DHCP from a management VM; see Project Networking.)
+- **Launch config (overridable, applied on next start, never touches disk or
+  identity; effective value = slot override else golden default):**
+  - RAM
+  - CPU
+  - display / console preference
+  - CD/ISO: a default mounted at boot **and** hot-swappable while running via QMP
+    media-change; sourced from the lab's `isos/` so it stays portable.
 
-### First-Boot Identity Media
+| State | Allowed | → Next |
+|-------|---------|--------|
+| `empty` | edit identity + launch config, deploy (golden must be `ready`), delete | `deployed`, deleted |
+| `deployed` | start, stop, hot-swap CD, reset (rebuild overlay from bound golden, keep identity + launch config), undeploy (drop disk), delete | `empty`, deleted |
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `not-generated` | generate, preview variables | attach | `generated`, `failed` | retry |
-| `generated` | attach on first boot, inspect contents | regenerate after first boot without confirmation | `attached`, `failed` | inspect |
-| `attached` | mark first boot observed, detach on next boot policy if configured | destructive regenerate | `first-boot-observed`, `unknown` | inspect |
-| `first-boot-observed` | preserve, inspect, explicit regenerate for future boot | automatic attach | terminal | leave unchanged |
-| `failed` | inspect, retry generate, clean up partial image | attach | `generated`, `cleanup-needed` | retry or clean up |
-| `unknown` | inspect, mark observed manually, preserve | automatic delete | `generated`, `first-boot-observed` | inspect |
+- **deploy**: create a qcow2 overlay on the bound golden + generate/mount the
+  slot's answer-file media. First boot specializes the generalized golden into
+  this slot's identity.
+- **reset**: discard the overlay, re-overlay from the bound golden, re-mount the
+  answer file → first boot re-specializes into the *same* identity.
+- The CD hot-swap doubles as a live sample-injection path into otherwise isolated
+  VMs (partial answer to deferred Gap 1).
 
-### Management VMs
+### Management VM
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `draft` | edit settings, import/create disk, delete definition | start without active disk | `stopped`, `import-failed` | retry |
-| `stopped` | start, edit settings, snapshot, restore snapshot, runtime destroy, explicit disk delete | create live snapshot | `starting`, `snapshotting`, `restoring`, `destroying` | retry |
-| `starting` | inspect, open console when ready | second start, snapshot | `running`, `failed`, `unknown` | inspect |
-| `running` | open console, request stop, runtime destroy | snapshot, restore snapshot, disk delete | `stopping`, `unknown` | inspect |
-| `stopping` | inspect, force stop after timeout | start, snapshot | `stopped`, `failed` | force stop |
-| `snapshotting` | inspect progress | start, restore, delete disk | `stopped`, `snapshot-failed` | inspect |
-| `restoring` | inspect progress | start, snapshot, delete selected snapshot | `stopped`, `restore-failed` | restore or inspect |
-| `destroying` | inspect progress | start | `stopped`, `cleanup-needed` | clean up |
-| `unknown` | reconcile, inspect | start, snapshot, restore, delete disk | `running`, `stopped`, `failed` | reconcile |
+Traditional pet. Persistent disk, behaves like a normal VM.
 
-### Management VM Snapshots
+| State | Allowed | → Next |
+|-------|---------|--------|
+| `stopped` | start, snapshot, restore snapshot, edit, delete | running (runtime) |
+| `running` | open console, stop, hot-swap CD | stopped (runtime) |
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `available` | restore when VM stopped, delete if no dependents, inspect | restore while VM running | `restoring`, `deleted` | inspect |
-| `current-parent` | restore, inspect | delete while active disk depends on it | `available` when new parent selected | inspect |
-| `protected` | restore, inspect | delete | `available` if unprotected later | inspect |
-| `delete-blocked` | inspect dependents | delete | `available` after dependents removed | inspect |
-| `unknown` | inspect chain, reconcile paths | restore, delete | `available`, `delete-blocked` | reconcile |
+- Snapshots are **stopped-only external qcow2** files (visible on disk, travel
+  with the portable lab). Live/RAM snapshots are deferred.
+- Runtime destroy / stop never deletes the persistent disk.
 
-### Runtime Sessions
+## Runtime Model
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `allocated` | start QEMU, reserve VNC/QMP/PID paths | allocate duplicate ports | `running`, `failed` | retry |
-| `running` | QMP commands, console attach, stop | delete runtime files directly | `stopping`, `exited`, `unknown` | inspect |
-| `exited` | collect exit status, clean runtime files | send QMP command | `stopped`, `failed` | clean up |
-| `stale` | inspect, clean up runtime files after verification | assume running | `stopped`, `unknown` | clean up |
-| `unknown` | reconcile PID, QMP, process command line, and expected paths | start another process | `running`, `stale`, `stopped` | reconcile |
+`running` is a **fact reconciled against the host**, not a state you transition
+into. On application startup and before any runtime-changing action, Junior
+Sysadmin checks recorded runtime against reality:
 
-### Console Sessions
+- PID exists + process exists + command line matches the expected QEMU
+  binary/VM + QMP responds → the VM is running.
+- PID/QMP recorded but no matching process → runtime files are stale; clean them
+  and treat the VM as stopped (with an event).
+- QMP socket exists but does not respond → treat as needing inspection/cleanup,
+  not running.
+- A process whose command line does not match the VM record is not treated as
+  owned by Junior Sysadmin.
+- Reconciliation never deletes persistent disks, golden qcow2 files, generated
+  answer media, or snapshots.
 
-| State | Allowed Operations | Blocked Operations | Next States | Recovery |
-|-------|--------------------|--------------------|-------------|----------|
-| `allocated` | open browser console, proxy/connect VNC | allocate same port to another VM | `active`, `failed` | retry |
-| `active` | view console, disconnect | delete backing VM disk | `disconnected`, `stale` | inspect |
-| `disconnected` | reconnect while VM running, clean session | assume VM stopped | `active`, `released` | retry |
-| `stale` | inspect, clean up console files | reconnect without validation | `released`, `active` | clean up |
-| `released` | allocate again | reconnect old token/session | terminal | retry |
+This single mechanism serves golden builders, slot disks, and management VMs, and
+is what keeps every lifecycle table short.
 
-## Restart and Drift Reconciliation
+## Lab Portability (V1 Design Constraints)
 
-On application startup and before any runtime-changing operation, Junior
-Sysadmin reconciles recorded runtime state against host reality:
+A lab is a self-contained, relocatable directory, like a VMware VM folder. V1
+does not ship the export/import workflow (see Deferred Gaps), but v1 storage
+obeys these constraints so portability is cheap to add later, not a retrofit.
 
-- If PID exists, process exists, command line matches expected QEMU binary and
-  VM identifiers, and QMP responds, state becomes `running`.
-- If PID exists but no process exists, runtime session becomes `stale`; VM state
-  becomes `unknown` until runtime files are cleaned or events are inspected.
-- If QMP socket exists but does not respond, state becomes `unknown`; controls
-  allow inspect and force cleanup, not start.
-- If process exists but command line does not match the VM record, it is not
-  treated as owned by Junior Sysadmin.
-- If recorded state is `running` but no matching process exists, VM state
-  becomes `stopped` only after stale runtime files are removed or marked stale.
-- Reconciliation emits an event with prior state, observed state, final state,
-  affected runtime files, and remediation.
-- Reconciliation never deletes persistent disks, Golden Profile qcow2 files,
-  generated identity media, or snapshots.
-
-## Artifact Operation Safety
-
-All disk-affecting operations run these preflight checks before changing
-durable state:
-
-- Normalize paths and verify they remain inside the configured workspace unless
-  the operation explicitly imports a referenced host file.
-- Verify required input files exist and are regular files where expected.
-- Estimate free space for output artifacts and temporary files.
-- Verify resource lifecycle state permits the operation.
-- Verify locks: locked Golden Profiles reject disk-affecting edits.
-- Verify snapshot dependencies before restore/delete.
-- Verify no conflicting runtime operation is active for the same VM, profile,
-  batch, or snapshot.
-- Create a correlation ID and start event before the first durable change.
-
-Operation safety rules:
-
-| Operation | Atomicity Boundary | Partial Failure State | Preserved Artifacts | Recovery |
-|-----------|--------------------|-----------------------|---------------------|----------|
-| Golden finalization | Final qcow2 path is registered on the profile | `finalize-failed` | builder disk, prior finalized disk if any | retry finalize or clean temp output |
-| Identity media generation | Generated image path is registered to VM/profile | `failed` or `cleanup-needed` | source templates and prior generated image | retry generate or clean partial image |
-| Cattle preview | Preview is returned to UI | blocked/retryable only | profile and workspace unchanged | retry preview |
-| Cattle deploy | VM record and overlay are both registered for each VM | `partial-failure` | Golden Profile, successful overlays, identity templates | retry missing VMs or clean failed items |
-| Cattle runtime destroy | QEMU stopped and overlay deletion started | `cleanup-needed` | Golden Profile, profile settings, project, generated identity media, events | retry destroy or clean runtime files |
-| Cattle reload | replacement overlay registered | `cleanup-needed` | Golden Profile and previous state until replacement is active | restore previous overlay if retained or retry |
-| Management disk import | active disk path registered | `import-failed` | source import file | retry import or clean partial copy |
-| Snapshot create | snapshot disk registered and new active overlay created | `snapshot-failed` | previous active disk | retry snapshot or restore active disk pointer |
-| Snapshot restore | new active overlay registered from selected snapshot | `restore-failed` | selected snapshot disk and prior active disk until switch | restore prior active disk or retry |
-| Snapshot delete | dependency check passes and snapshot path removal starts | `cleanup-needed` | dependent snapshots and active disk | retry delete or inspect dependents |
-| Explicit disk delete | operator confirms exact disk path | terminal or `cleanup-needed` | unrelated VM definition and events | retry delete or leave unchanged |
-
-Batch operations record both per-item and aggregate status. If a cattle deploy
-creates overlays for some VMs and fails for others, successful VMs remain
-visible, failed items are marked with remediation, and cleanup never removes
-successful overlays silently.
-
-## Local Security and Import Boundaries
-
-Junior Sysadmin v1 is a trusted local tool bound to loopback. It is not a
-multi-user service, but host-powerful operations still need strict boundaries:
-
-- HTTP service and console access bind to `127.0.0.1` by default.
-- Browser requests are same-origin by default. Cross-origin use is rejected
-  unless a future feature adds explicit configuration.
-- Host paths are normalized before validation. `..`, symlink escapes, and paths
-  outside the project workspace are rejected for generated artifacts.
-- Imports can copy from user-selected host paths into the project workspace.
-  Referenced imports are allowed only when the plan explicitly calls them out
-  and records the original absolute path.
-- Allowed import types in v1: `.iso`, `.qcow2`, `.qcow`, `.img`, `.flp`,
-  `.vfd`, `.xml`, `.inf`, `.sif`, `.txt`, `.cmd`, `.bat`, `.reg`, `.ps1`, and
-  `.ini` when used as identity or install media inputs.
-- Unsupported file extensions are rejected before copy/registration.
-- Imports check source readability, destination free space, duplicate names,
-  and destination path collision. Duplicates use a deterministic suffix or are
-  rejected with a clear message.
-- Invalid imports leave existing records and artifacts unchanged.
-- QEMU extra args are stored as structured tokens, not shell strings.
-- QEMU args that request host path passthrough, host networking, privilege
-  escalation, arbitrary monitor sockets, or device access outside the project
-  require explicit confirmation or are rejected in v1.
-- Shell interpolation, command separators, and wrapper commands are rejected in
-  QEMU binary and extra-arg fields.
-
-## Destructive and Boundary-Crossing Confirmations
-
-The UI must show a confirmation before actions that delete files, replace active
-disk pointers, cross the isolated lab boundary, or finalize immutable artifacts.
-
-Each confirmation states:
-
-- Operation name.
-- Target resource name and type.
-- Affected artifacts.
-- Preserved artifacts.
-- Whether the action is retryable.
-- Whether cleanup may be needed.
-- Lab-boundary warning when external NICs are involved.
-
-Actions requiring confirmation:
-
-- Runtime destroy for cattle and management VMs.
-- Explicit persistent disk deletion.
-- Snapshot restore and snapshot deletion.
-- Golden finalization.
-- Batch cattle deploy/destroy.
-- Bridge/tap external NIC configuration.
-- QEMU extra args that alter host access or networking.
-
-## VM Process Management
-
-Start behavior:
-
-- A start request first reconciles existing runtime state.
-- If the VM is already `running`, start is blocked and reports the existing
-  runtime session.
-- If stale runtime files exist, start is blocked until cleanup or reconciliation
-  completes.
-- Start reserves PID, QMP, and VNC paths before launching QEMU.
-- Failed launch records stdout/stderr summary, exit status when available, and
-  remediation.
-
-Stop behavior:
-
-- Stop first attempts a graceful ACPI/QMP shutdown.
-- If the VM has not stopped within the configured timeout, the UI exposes force
-  stop.
-- Force stop terminates only the verified owned QEMU process.
-- Stop never deletes persistent management VM disks, Golden Profiles, snapshots,
-  or generated identity media.
-
-Concurrent operation behavior:
-
-- One runtime-changing operation may run per VM at a time.
-- One disk-affecting operation may run per profile, batch, VM, or snapshot chain
-  at a time.
-- Conflicting requests return a blocked state with the active correlation ID.
-
-Runtime destroy behavior:
-
-- Runtime destroy stops QEMU, cleans verified PID/QMP/console runtime files, and
-  then applies VM-type preservation rules.
-- Cattle runtime destroy deletes disposable overlays but preserves Golden
-  Profiles, project definitions, identity templates, generated identity media,
-  and events.
-- Management VM runtime destroy preserves the persistent active disk and VM
-  definition.
-
-## Console and VNC Handling
-
-- VNC listens on loopback by default.
-- VNC ports are allocated from a configured project range and checked for
-  availability immediately before QEMU launch.
-- If the preferred port is in use, allocation retries within the project range.
-- If no port is available, VM start is blocked before launch and records an
-  event.
-- Console sessions are tied to a VM/runtime correlation ID.
-- Browser console access may be proxied by the app or connected directly to a
-  loopback endpoint, but the chosen mode is recorded in the VM event stream.
-- Console sessions expire when QEMU exits, runtime destroy completes, or stale
-  runtime cleanup releases the session.
-- Stale console files can be cleaned without deleting persistent disks.
-
-## Event and Audit Model
-
-Events support dashboard status, recovery, and audit review.
-
-Event fields:
-
-- `id`
-- `correlation_id`
-- `severity`: `info`, `warning`, `error`, `critical`
-- `actor`: `local-operator` or `system`
-- `target_type`
-- `target_id`
-- `operation`
-- `status`: `started`, `progress`, `succeeded`, `failed`, `blocked`,
-  `cleanup-needed`, `reconciled`
-- `message`
-- `affected_artifacts`
-- `preserved_artifacts`
-- `remediation`
-- `created_at`
-
-Event rules:
-
-- Every destructive or lab-boundary action emits an event.
-- Every partial failure emits an event with affected and preserved artifacts.
-- Reconciliation emits an event when recorded state changes.
-- Long-running operations emit progress or status events.
-- Event queries can filter by project, severity, target type/id, operation,
-  status, and time range.
-- Project dashboards show recent events without scanning disk artifacts.
-- V1 retains events indefinitely unless an explicit future retention feature is
-  added. The UI may paginate/filter to keep dashboards responsive.
-
-## Performance Targets and Validation
-
-Targets are measured on a typical local project with up to 10 Golden Profiles,
-10 active profile builds, 10 cattle batches, 100 cattle VMs, 20 management VMs,
-100 snapshots, and 10,000 events.
-
-| Workflow | Target | Measurement |
-|----------|--------|-------------|
-| Project dashboard visible state | Initial visible data in under 1 second | manual acceptance or automated UI timing |
-| VM list rendering | 120 VMs visible/filterable in under 1 second | automated or manual timing |
-| Event retrieval | 100 most recent filtered events in under 500 ms | integration timing |
-| Cattle preview | 100 generated names/MACs/VNC ports/paths in under 1 second | unit or integration timing |
-| Batch deploy | UI shows progress within 1 second and updates at least every 5 seconds | manual acceptance with mocked QEMU/file ops |
-| Golden finalization | UI remains responsive and emits progress/status events | manual acceptance |
-| Snapshot restore | UI remains responsive and emits progress/status events | manual acceptance |
-| Import operations | UI remains responsive and reports copy/register progress | manual acceptance |
-
-Fallback behavior:
-
-- Long-running disk and VM operations run in background work units.
-- If a target is exceeded, the UI still shows current status, correlation ID,
-  and recent progress event.
-- Performance regressions are validated through quickstart checks or automated
-  tests once implementation exists.
-
-## Deferred Potentials
-
-These are known future pressures and are intentionally deferred from v1:
-
-- **Per-cattle network editing**: deferred to preserve cattle reproducibility
-  and project network isolation.
-- **Host bridge creation**: deferred; bridge/tap mode requires existing host
-  networking.
-- **Live memory/device-state snapshots**: deferred; snapshots are stopped-only
-  external qcow2 chains.
-- **Snapshot chain merge/rebase**: deferred; v1 preserves visible chain
-  artifacts and dependency checks.
-- **Multi-user authentication and authorization**: deferred; v1 remains a
-  trusted local loopback tool.
-- **Guest OS desktop resolution automation**: deferred; v1 stores console/viewer
-  preference only.
+- **Source of truth**: the lab directory `workspace/projects/<slug>/`. A
+  `lab.json` manifest inside it fully describes the project, goldens, slots,
+  management VMs, snapshots, and their settings/relationships.
+- **Rebuildable index**: any global SQLite index used for cross-lab listing is
+  derived from per-lab manifests and is fully rebuildable by scanning lab
+  directories. Losing the global DB never loses a lab.
+- **Relative paths only**: stored artifact paths are relative to the lab root;
+  absolute paths are never persisted as lab data. qcow2 backing references
+  (slot overlay → golden, management active → snapshot) are relative or rebased
+  on load, so backing chains survive relocation.
+- **Host-specific data is never stored as lab data**: qemu binary location, host
+  bind address, allocated host ports, absolute mounts — resolved at runtime.
+- **Runtime files excluded**: `run/` pid/QMP/VNC/console files are host- and
+  process-specific, excluded from the portable set, regenerated/reconciled on
+  load.
+- **Self-containment**: imported install/answer/CD media is copied into the lab
+  directory by default. A referenced (not copied) import makes a lab
+  non-portable and is recorded as such.
 
 ## Project Networking
 
-Each project owns one default isolated inner-VM network.
+Each project owns one isolated inner network. Addressing and egress are
+**bring-your-own infrastructure**: the app wires the L2 segment, the operator
+provides services via management VMs (like a real physical lab).
 
-V1 network defaults:
+- Default: QEMU `socket`/`mcast` networking, bound to `127.0.0.1`, one isolated
+  L2 segment per project, no host bridge, no internet egress.
+- The mcast address and a MAC prefix are derived deterministically from the
+  project slug (portable).
+- Every slot and VM attaches to the inner segment with a stable, deterministic
+  per-slot MAC (part of its durable identity). MAC is a QEMU device property, not
+  guest config.
+- **Addressing is via DHCP**, served by an operator-built management VM. The app
+  does no IPAM, slots do not carry static IPs, and answer files do not configure
+  networking.
+- **Internet access requires a management VM acting as a router/gateway**: it
+  adds one external NIC (NAT/user, or tap to an *existing* host bridge — never
+  auto-created) and routes for the inner segment. Slots never get a direct
+  external NIC. External NICs are visibly labeled as crossing the lab boundary.
+- Consequence: a freshly created lab has L2 connectivity but **no IP service
+  until the operator deploys a DHCP/router management VM**. Making that
+  DHCP/DNS/router role a first-class preset is deferred (Gap 3 / in-lab services).
 
-- QEMU socket/mcast networking.
-- Bound to `127.0.0.1`.
-- No LAN bridge by default.
-- No internet egress by default.
-- One isolated L2 segment per project.
+## Answer Media
 
-Cattle networking:
+A slot is specialized on first boot by **answer media** — a small generated disk
+mounted into the VM. The design is deliberately **OS-agnostic**: junior_sysadmin
+treats answer content as opaque text and never parses Windows formats, so it
+works for XP/2003 sysprep and anything later without code changes.
 
-- Cattle always attach to the project inner network.
-- Cattle do not expose per-VM network editing in v1.
-- Each cattle VM receives a stable unique MAC address.
+An answer-media definition is:
 
-Management VM networking:
+- **One or more files**, each a `(path/filename, content)` pair — e.g.
+  `sysprep.inf` plus `cmdlines.txt` and scripts. The operator sets each filename,
+  because Windows looks for specific names in specific places.
+- A **mount format**, chosen per definition: **floppy** (`.img`, FAT, ~1.44 MB
+  cap, classic XP/2003 sysprep) or **ISO** (read-only, no size cap, room for
+  scripts).
+- **`{{...}}` placeholders** in any file's content, substituted per slot.
 
-- Management VMs attach to the project inner network by default.
-- Management VMs may optionally add one second external NIC.
-- External NIC modes:
-  - `user` NAT for internet-bound access.
-  - `tap` bridge using an existing host bridge.
-- Bridge mode must require a bridge name and must not create host bridges automatically.
-- External NICs should be visibly labeled in the UI as crossing the isolated lab boundary.
+Template vs. artifact:
 
-QEMU network generation:
+- The **golden** may hold an optional **template** (the file set + filenames +
+  default mount format, with placeholders). A convenience seed; it knows the OS,
+  so its format matches.
+- The **slot owns the real artifact**: a per-slot editable copy of that file set.
+  Placeholders are filled from slot fields, and the operator can further
+  hand-edit per slot (e.g. DC vs. workstation). `reset` preserves it.
+- On deploy, junior_sysadmin renders the files, builds the floppy/ISO, and mounts
+  it for first boot.
 
-- Inner NIC:
-  - `-netdev socket,id=net0,mcast=<project_mcast>,localaddr=127.0.0.1`
-  - `-device rtl8139,netdev=net0,mac=<assigned_mac>`
-- Optional NAT NIC:
-  - `-netdev user,id=net1,...`
-  - `-device rtl8139,netdev=net1,mac=<assigned_mac>`
-- Optional bridge NIC:
-  - `-netdev tap,id=net1,ifname=<tap_name>,script=no,downscript=no`
-  - `-device rtl8139,netdev=net1,mac=<assigned_mac>`
+Substitution variables (initial set): `{{hostname}}`, `{{mac}}`, `{{slot}}`,
+`{{index}}`, `{{project}}`, `{{golden}}`.
 
-## Golden Profile Workflow
+Notes:
 
-A Golden Profile is both a finalized disk and a master VM profile.
+- Content is **opaque and unvalidated** — a bad answer file surfaces at guest
+  boot, not in the UI. That is the price of OS-agnosticism.
+- Answer media is a **separate device** from the slot's launch-config CD
+  (samples); a slot can mount both.
+- Source files and built media live in the slot directory and travel with the
+  portable lab.
 
-Create a profile such as `winxp_corp` through a wizard. The wizard collects:
+## Golden Build Flow
 
-- Install ISO.
-- Disk size.
-- RAM and CPU.
-- QEMU binary and extra QEMU args.
-- VNC/display defaults.
-- Identity media configuration.
-- Project network is shown as read-only: the profile uses the project inner network.
+Building a golden produces a generalized, immutable master disk. The operator
+does the Windows-side work; the app handles disk creation, the builder VM, and
+sealing.
 
-Build/finalize flow:
+1. **Create (`draft`)** — operator sets name, install ISO, disk size, hardware
+   (RAM/CPU/display), and an optional answer-media template. App creates a blank
+   builder disk at `builds/<build_id>/disk.qcow2`. Device defaults target
+   XP/2003 compatibility (IDE disk, rtl8139 NIC, std VGA), overridable via extra
+   QEMU args.
+2. **Boot builder** — a transient runtime session over the builder disk: install
+   ISO as CD, embedded VNC console, PID/QMP in `run/`. Running/stopped is
+   reconciled, not a golden state. The console can be disconnected and
+   reconnected; the VM keeps running.
+   - **Build-time networking** (off by default — isolated): the operator may
+     attach a NAT/user NIC (internet, for updates/drivers/tools) and/or the
+     project inner network (e.g. to reach a mirror management VM). Build-time
+     only; not part of the finished golden.
+3. **Install & configure** — operator installs Windows, tools, and drivers via
+   the console and reboots freely. The golden stays `draft`.
+4. **Generalize (operator, in the guest)** — operator runs
+   `sysprep /generalize /oobe /shutdown` inside Windows. The app cannot run or
+   verify this; it is what lets each slot's answer media specialize the image on
+   first boot.
+5. **Finalize (app seals)** — gated on the builder being stopped and an operator
+   confirmation that the image is sysprepped/generalized (recommended command
+   shown in the UI). `draft → finalizing`: app runs `qemu-img convert` of the
+   builder disk → `goldens/<name>.qcow2` (compact, immutable) → `ready`. No
+   compression by default (the golden backs many overlays).
+   - On success, the **builder disk is deleted** — the sealed golden is the
+     artifact, and future edits use clone-to-rebuild from it.
+   - On failure, the golden returns to `draft`, partial output is cleaned, the
+     **builder disk is preserved** for retry, and an event is recorded.
 
-- App creates a blank qcow2 builder disk.
-- App boots a temporary builder VM.
-- UI embeds the builder VM console using the VNC viewer.
-- Operator manually installs and configures the OS.
-- Operator shuts down the builder VM.
-- **Finalize Golden** is enabled only after shutdown.
-- Finalize converts/seals the builder disk into the Golden Profile qcow2.
-- The full launch profile is stored with the disk.
+Controls during a build: stop builder (graceful, then force), reconnect console,
+delete the draft golden (removes the builder disk).
 
-## Immutability And Refinalizing
-
-Golden Profiles are editable until cattle are created from them.
-
-Once cattle exist:
-
-- The profile is locked.
-- The finalized qcow2 is immutable.
-- Disk-affecting and identity-defining settings are not changed in place.
-
-Refinalizing means:
-
-- Deep-copy the locked profile into a new editable profile.
-- Boot that copy as a maintenance/builder VM.
-- Make changes.
-- Shut it down.
-- Finalize it as a new profile.
-
-This avoids user-facing artifact versioning while preserving reproducibility.
-
-## Launch-Safe Overrides
-
-Some settings can change without changing the golden disk or guest identity. These are **launch-safe overrides**.
-
-V1 launch-safe fields:
-
-- RAM size.
-- Console/display preference.
-- Optional display adapter choice if exposed later.
-
-Rules:
-
-- Golden Profiles store default launch-safe settings.
-- Cattle VMs may store per-VM launch-safe overrides.
-- Effective value resolution:
-  - Cattle override if present.
-  - Otherwise Golden Profile default.
-- Overrides do not unlock or mutate the finalized golden qcow2.
-- Overrides do not count as refinalizing a golden.
-- Overrides do not create a new Golden Profile.
-- If changed while a VM is running, the new value is saved and applies on next start.
-
-For v1, display resolution means **console/display preference**, not guaranteed guest OS desktop resolution.
-
-- Store desired viewer/window resolution.
-- Use it to size the embedded viewer and future display defaults.
-- Do not attempt to change the Windows XP desktop resolution inside the guest in v1.
-
-## Cattle Workflow
-
-Spawn cattle from a Golden Profile.
-
-User chooses:
-
-- Golden Profile.
-- Count.
-- Name prefix.
-- Number padding.
-- Optional batch label.
-- Optional batch-level launch-safe overrides.
-
-The app previews generated cattle:
-
-- VM names.
-- MAC addresses.
-- VNC ports.
-- Overlay paths.
-- Identity media paths.
-- Effective RAM/display settings.
-- Project inner network.
-
-Deploy creates:
-
-- One qcow2 overlay per VM.
-- One runtime VM record per VM.
-- Per-VM identity media when configured.
-- Stable VNC and MAC assignments.
-
-Cattle inherit all profile settings by default. Future design leaves room to promote a cattle VM into a pet via per-VM overrides, but v1 remains cattle-first.
-
-## Identity Media
-
-Replace fixed "seed strategy" with **Identity Media**.
-
-V1 supports XP/Server 2003 sysprep-style floppy/FAT images first.
-
-V1 workflow:
-
-- Import sysprep or answer files into the Golden Profile.
-- Wizard lets the operator choose files to place on generated media.
-- Junior Sysadmin creates one image per cattle VM.
-- Variables are substituted per VM, starting with:
-  - VM name.
-  - MAC address.
-  - batch index.
-  - project/profile name.
-
-Default mount policy:
-
-- Attach identity media on first boot after deploy.
-- Track enough state to know whether first boot has happened.
-
-Generic custom-media escape hatch:
-
-- Image type.
-- Mount type.
-- Volume label.
-- Files to include.
-
-Future presets can add:
-
-- Windows autounattend ISO.
-- Linux cloud-init NoCloud ISO.
-- USB/FAT images.
-
-## Management VM Workflow
-
-Management VMs are persistent custom VMs created through the same VM wizard.
-
-They are intended for:
-
-- Management servers.
-- Domain controllers.
-- Jump boxes.
-- Package mirrors.
-- Tooling servers.
-- Routers or gateways.
-
-Wizard fields:
-
-- VM name.
-- Disk size or existing disk import.
-- RAM and CPU.
-- Install ISO or existing qcow2 source.
-- QEMU binary and extra args.
-- Console/display preference.
-- Inner project NIC enabled by default.
-- Optional second NIC:
-  - none.
-  - NAT/user.
-  - bridge/tap with bridge name.
-
-Management VM disk lifecycle:
-
-- Management VMs use persistent qcow2 disks.
-- Each management VM has an active qcow2 disk path.
-- If snapshots are used, the active disk is an external qcow2 overlay in a visible snapshot chain.
-- Runtime destroy stops QEMU and cleans pid/QMP/console runtime files.
-- Runtime destroy does not delete the persistent disk.
-- A separate explicit "delete VM disk" action can be added later.
-
-Management VM controls:
-
-- Start.
-- Stop.
-- Open console.
-- Runtime destroy.
-- Snapshot.
-- Restore snapshot.
-- No reload-from-golden action by default.
+**Clone-to-rebuild**: to change a `ready` golden, copy its sealed disk into a new
+`draft` builder, boot it (mini-setup runs), make changes, re-sysprep, and
+finalize as a new golden. The original golden is untouched.
 
 ## Management VM Snapshots
 
-Snapshots are v1 management-VM-only. Cattle continue to use disposable overlays and reload-from-golden.
+Stopped-only external qcow2 snapshot chains. Live/RAM snapshots and chain
+merge/rebase are deferred. All backing references are **relative**, so the chain
+travels with the portable lab. Create, restore, and delete all require the VM to
+be stopped.
 
-Use external qcow2 snapshot chains, not qcow2 internal snapshots:
+**Structure**
 
-- Snapshot artifacts remain visible on disk.
-- Junior Sysadmin can reason about parent/child relationships in SQLite.
-- Restores can preserve the selected snapshot artifact by creating a new active overlay from it.
+- The VM boots from `active.qcow2`, an overlay at the leaf of a chain.
+- Snapshots are frozen ancestor disks under `management/<vm>/snapshots/<id>.qcow2`.
+- Snapshots form a **tree**: each has a parent, and restoring an older snapshot
+  then continuing creates a branch. This is the honest qcow2 model (VMware-like);
+  linear-only was rejected because it would force destroying snapshots on
+  restore.
 
-V1 snapshot rules:
+**Create**
 
-- Create snapshot requires the management VM to be stopped.
-- Restore snapshot requires the management VM to be stopped.
-- Delete snapshot is allowed only when no active disk or newer snapshot depends on it.
-- Chain merge/rebase is deferred.
-- Live RAM/device-state snapshots are deferred.
-- Snapshot names are user-visible labels such as `clean-install` or `before-domain-promo`.
+- Freeze the current `active.qcow2` → register it as `snapshots/<id>.qcow2`.
+- Create a fresh `active.qcow2` backed (relative) by that snapshot.
+- Record: label (e.g. `clean-install`), description, disk path, parent, created.
 
-Create snapshot flow:
+**Restore**
 
-- Verify the VM is stopped.
-- Treat the current active disk as the new snapshot base.
-- Move or register that active disk under the VM's `snapshots/` directory.
-- Create a fresh active qcow2 overlay backed by the new snapshot disk.
-- Record snapshot metadata: name, description, disk path, parent snapshot, created timestamp.
+- Preserve the selected snapshot unchanged.
+- **Discard the current working `active.qcow2`** (a confirmation warns that
+  changes since the last snapshot are lost; the operator can snapshot first to
+  keep them).
+- Create a fresh `active.qcow2` backed by the selected snapshot; point the VM's
+  active disk + current parent at it.
+- Branches the tree; all existing snapshots are preserved.
 
-Restore snapshot flow:
+**Delete**
 
-- Verify the VM is stopped.
-- Preserve the selected snapshot disk unchanged.
-- Create a fresh active qcow2 overlay backed by the selected snapshot disk.
-- Update the management VM's active disk path and current snapshot parent.
-- Record an event showing which snapshot was restored.
+- Allowed **only for a snapshot with no dependents** — nothing is backed by it
+  and it does not back the current active (leaves-only). Otherwise delete-blocked,
+  showing the blockers.
+- Removes the file + record. No commit/rebase (deferred).
 
-## Runtime Destroy
+Restore and delete are destructive/confirmed actions, naming affected and
+preserved artifacts.
 
-Cattle runtime destroy:
+## Console and Display
 
-- Stop QEMU.
-- Delete overlay disk.
-- Delete pid/QMP files.
-- Delete ephemeral console session.
-- Preserve Golden Profile, golden qcow2, project definitions, identity media templates, generated identity media, and event logs.
+Console access reuses the **remote-multiplexer** pattern: a built-in VNC
+multiplexer serves the browser, fanning out one upstream connection per VM to
+many viewers, with multiple VMs visible on one page.
 
-Management VM runtime destroy:
+**Backend**
 
-- Stop QEMU.
-- Delete pid/QMP files.
-- Delete ephemeral console session.
-- Preserve persistent qcow2 disk and VM definition.
+- The `vnc_proxy` module from remote-multiplexer is **vendored** (copied) into
+  junior_sysadmin and adapted: a pure-Python RFB 3.8 `VNCClient` per session with
+  a shared, versioned framebuffer; a WebSocket facade; and the browser-side
+  `VNCViewer`. Frames are sent as **JPEG over WebSocket**, not raw RFB.
+- The server adopts **FastAPI + uvicorn + websockets** for the WS fan-out
+  (replacing the stdlib HTTP server in the disposable prototype).
 
-## Data Model
+**Sessions**
 
-Core tables:
+- Each running VM (slot, management VM, or golden builder) exposes a QEMU VNC
+  port on loopback (`-vnc 127.0.0.1:<display>`).
+- On VM start, junior_sysadmin opens a multiplexer **session keyed by VM id**
+  against that loopback port — dynamic/ad-hoc, not YAML — and tears it down on
+  stop, runtime destroy, or stale-runtime reconciliation.
+- Sessions are **pure runtime**: never in `lab.json`; VNC ports are host-specific
+  (excluded from the portable set), allocated per VM at start and checked free
+  immediately before QEMU launch. No free port → start is blocked with an event.
 
-- `projects`
-  - name, slug, workspace path, network mode, mcast address, local bind address, MAC allocation settings.
-- `golden_profiles`
-  - project id, name, slug, lock state, finalized disk path, hardware defaults, QEMU settings, display defaults, identity-media template id.
-- `profile_builds`
-  - golden profile id, builder disk path, pid/QMP paths, VNC port, status, timestamps, error.
-- `identity_media_templates`
-  - profile id, preset type, imported file list, variables, image type, mount policy.
-- `cattle_batches`
-  - project id, golden profile id, name prefix, count, batch-level launch overrides, status.
-- `cattle_vms`
-  - batch id, name, backing profile id, overlay path, identity media path, MAC, VNC port, runtime state, first-boot state, launch overrides, future override JSON.
-- `management_vms`
-  - project id, name, active disk path, hardware settings, QEMU settings, display settings, inner NIC MAC, optional external NIC config, current snapshot parent id, runtime state.
-- `management_vm_snapshots`
-  - management vm id, name, description, disk path, parent snapshot id, created timestamp, protected flag.
-- `events`
-  - correlation id, severity, actor, target type/id, project/profile/batch/vm
-    references, operation, status, message, affected artifacts, preserved
-    artifacts, remediation, timestamp.
+**Fan-out**
 
-Artifact layout:
+- **N viewers per VM**: many browser clients attach to one VM's session and all
+  receive the same broadcast frames from its single upstream connection.
+- **Multiple VMs per page**: the dashboard embeds one `VNCViewer` per VM tile, so
+  several live consoles render at once.
+- **Input is free-for-all** (last-writer-wins) — fits v1's trusted local single
+  operator. A one-controller / N-viewer lock is a later option.
 
-- `workspace/projects/<slug>/goldens/<profile>.qcow2`
-- `workspace/projects/<slug>/builds/<build_id>/disk.qcow2`
-- `workspace/projects/<slug>/overlays/<vm>.qcow2`
-- `workspace/projects/<slug>/management/<vm>/active.qcow2`
-- `workspace/projects/<slug>/management/<vm>/snapshots/<snapshot-id>.qcow2`
-- `workspace/projects/<slug>/identity/<vm>.img`
-- `workspace/projects/<slug>/run/*.pid`
-- `workspace/projects/<slug>/run/*.qmp`
-- `workspace/projects/<slug>/isos/`
+**Programmatic control**
 
-## API Shape
+The same vendored backend exposes a per-VM control API (also from
+remote-multiplexer), kept in v1:
 
-Projects:
+- **Capture**: fetch a still **screenshot** (JPEG/PNG) and an **MJPEG video
+  stream** for any session.
+- **Input injection**: submit **key**, **mouse** move/click, and **type-string**
+  events to any session via the API.
+- This enables scripted screen automation (screenshot → click → type) at the RFB
+  layer with **no guest agent required**. It partially covers the deferred
+  remote-guest-management gap (Gap 1) at the screen/input level; an in-guest agent
+  remains the path for command execution and file collection.
 
-- `GET /api/projects`
-- `POST /api/projects`
-- `GET /api/projects/{project_id}`
-- `PATCH /api/projects/{project_id}/network`
+## Recovery and Events (lean)
 
-Golden profiles:
+The point of recovery is one promise: **a crash or a failed operation never loses
+or corrupts real data** — golden disks, snapshots, answer media, and management
+VM disks. Worst case there is some temp junk to clean up and the operator
+retries. This is kept deliberately lighter than the old plan's formal taxonomy.
 
-- `POST /api/projects/{project_id}/profiles`
-- `GET /api/projects/{project_id}/profiles`
-- `GET /api/profiles/{profile_id}`
-- `POST /api/profiles/{profile_id}/clone`
-- `PATCH /api/profiles/{profile_id}/launch-defaults`
+Five primitives:
 
-Golden builds:
+1. **Reconciliation** (see Runtime Model) — on startup and before any runtime op,
+   verify recorded runtime against the host (PID + QMP + command-line match). A
+   stale record (recorded running, no matching process) → clean `run/` files,
+   mark the VM stopped, emit an event. Never touches persistent disks, goldens,
+   answer media, or snapshots.
+2. **Atomic disk ops** — every disk-affecting op (finalize, deploy, reset,
+   snapshot create/restore/delete, import) runs minimal preflight (paths inside
+   the lab, inputs exist, enough free space, lifecycle allows it, no conflicting
+   op on the same target), writes to a **new/temp path, then swaps the pointer**.
+   A failure leaves the prior last-known-good artifact intact, plus a partial to
+   clean.
+3. **Concurrency** — one runtime-changing op per VM and one disk-affecting op per
+   target (golden/slot/VM/snapshot chain) at a time; conflicts are blocked with a
+   message.
+4. **Events** — an append-only log; every destructive, long-running, failed, or
+   reconciling op emits one. A failed op's event names the next action (retry /
+   inspect / clean up / restore) as a UI affordance, not a formal state.
+5. **Confirmations** — destructive/boundary ops confirm first, naming affected
+   and preserved artifacts (delete, slot reset, golden finalize, snapshot
+   restore/delete, external NIC).
 
-- `POST /api/profiles/{profile_id}/build/start`
-- `POST /api/profile-builds/{build_id}/stop`
-- `POST /api/profile-builds/{build_id}/finalize`
-- `DELETE /api/profile-builds/{build_id}`
+Event fields: `id`, `correlation_id`, `timestamp`, `severity`, `actor`,
+`target` (type + id), `operation`, `status`, `message`, `affected_artifacts`,
+`preserved_artifacts`, `remediation`. Queryable by project / target / severity /
+time; retained indefinitely; the UI paginates.
 
-Identity media:
+Cut from the old plan: the named 6-outcome failure taxonomy, the 6-verb recovery
+vocabulary as a formal contract, the per-operation artifact-safety matrix, and
+per-failure entity states.
 
-- `POST /api/profiles/{profile_id}/identity-media`
-- `POST /api/identity-media/{template_id}/preview`
+## Deferred Capability Gaps
 
-Cattle:
+Required by a practical malware-analysis lab but intentionally deferred from v1.
+Documented so scope and host-safety implications are decided, not discovered.
+Each crosses the guest boundary at runtime and carries live malware, so the
+host-safety model matters as much as the feature.
 
-- `POST /api/profiles/{profile_id}/cattle/preview`
-- `POST /api/profiles/{profile_id}/cattle/deploy`
-- `POST /api/batches/{batch_id}/destroy`
-- `PATCH /api/vms/{vm_id}/launch-overrides`
-- `DELETE /api/vms/{vm_id}/launch-overrides`
-- `POST /api/vms/{vm_id}/start`
-- `POST /api/vms/{vm_id}/stop`
-- `POST /api/vms/{vm_id}/reload`
-- `POST /api/vms/{vm_id}/destroy`
-- `GET /api/vms/{vm_id}/console`
+**None of these are started before a working v1 beta exists** — they are
+revisited post-beta. Some may be satisfied by integrating existing commercial or
+third-party tools rather than building them in-house.
 
-Management VMs:
+### Gap 1: Remote guest management & automation
 
-- `POST /api/projects/{project_id}/management-vms`
-- `GET /api/projects/{project_id}/management-vms`
-- `GET /api/management-vms/{vm_id}`
-- `PATCH /api/management-vms/{vm_id}`
-- `POST /api/management-vms/{vm_id}/start`
-- `POST /api/management-vms/{vm_id}/stop`
-- `POST /api/management-vms/{vm_id}/destroy`
-- `GET /api/management-vms/{vm_id}/console`
-- `GET /api/management-vms/{vm_id}/snapshots`
-- `POST /api/management-vms/{vm_id}/snapshots`
-- `POST /api/management-vms/{vm_id}/snapshots/{snapshot_id}/restore`
-- `DELETE /api/management-vms/{vm_id}/snapshots/{snapshot_id}`
+- **Need**: drive guests programmatically — push a sample, run commands, collect
+  output/artifacts, orchestrate a detonate → observe → collect loop — without
+  manual console clicking. The embedded VNC console is human-only.
+- **Candidate approaches**: prefer integrating an existing commercial or
+  third-party remote-management / orchestration product over building and
+  maintaining custom in-guest code. Build-it-ourselves fallback: a lightweight
+  agent baked into the golden, communicating over a `virtio-serial` channel or
+  the inner network; one-shot tasks via the slot answer file / startup scripts;
+  an orchestration API that issues jobs and reads results over that channel.
+  (qemu-guest-agent exists but is unreliable on XP/2003.)
+- **Why deferred**: requires an agent in the golden (touches build/finalize and
+  the trust model), a command/result transport, and a strict boundary — this is
+  literally remote code execution into VMs running malware, and the results
+  channel must never let hostile output execute or escape on the host.
+- **Would touch**: golden build flow (agent install), a guest-comms transport,
+  data model for jobs/results, events, and a "host never auto-executes guest
+  output" safety rule.
 
-Events:
+### Gap 2: Sample / artifact transfer
 
-- `GET /api/events`
+- **Need**: get files in and out of running VMs. First-boot answer media and the
+  per-slot CD (read-only, at-boot + hot-swap) partially cover "in"; there is no
+  clean "out" path and no read-write share.
+- **Candidate approaches**: a per-slot host drop directory via `virtio-9p`/
+  virtfs (needs a guest driver XP lacks natively), a per-slot writable scratch
+  disk, runtime-generated ISOs via CD hot-swap (already possible for "in"), or
+  transfer through a management VM file share on the inner network.
+- **Why deferred**: needs a host-path safety model (where drops live, size
+  limits, read-only vs read-write), and the "out" direction carries live malware
+  to the host, so it needs quarantine handling. 9p needs guest support XP lacks.
+- **Would touch**: artifact safety + import boundaries, QMP device attach, a
+  transfer/quarantine workspace dir, data model + events, and a hostile-file
+  handling rule.
 
-## UI
+### Gap 3: Inner-network packet capture
 
-Project dashboard:
+- **Need**: capture traffic on the isolated segment; the console shows the
+  screen, not the wire. Traffic analysis is often the whole point of the lab.
+- **Candidate approaches**: per-NIC capture via QEMU `-object filter-dump`
+  writing pcap into the lab, toggled per slot/VM start; or a capture/tooling
+  management VM (Zeek/Wireshark) bridged onto the inner network.
+- **Why deferred**: pcaps grow unbounded and hold live hostile traffic, so they
+  need retention/size/storage and handling policy; `filter-dump` also changes
+  the QEMU argv contract v1 keeps minimal.
+- **Would touch**: QEMU net/process generation (capture flag per NIC), a
+  `captures/` directory, data model + events for capture state, and
+  retention/performance rules.
 
-- Golden profiles.
-- Active profile builds.
-- Cattle batches.
-- Management VMs.
-- Running VMs.
-- Recent event log.
+### Also deferred (condensed)
 
-Golden profile wizard:
+- **In-lab network services** — DHCP/DNS/gateway/fake-internet on the isolated
+  segment; buildable today as a management VM.
+- **Lab export/import** — VMware-style package/transfer/register; v1 honors the
+  Lab Portability constraints so this stays a packaging feature, not a data-model
+  rewrite.
+- Per-slot network *topology* editing beyond identity, host bridge creation,
+  live/RAM snapshots, snapshot chain merge/rebase, multi-user auth, guest
+  desktop-resolution automation, live memory hotplug/resize.
 
-- Configure hardware/QEMU/display.
-- Show project networking as read-only.
-- Configure identity media.
-- Start builder VM.
-- Open embedded console.
-- Finalize after shutdown.
+## Manifest Schema (`lab.json`)
 
-Cattle wizard:
+One manifest per lab, at the lab root, holding all durable definitions. It is the
+**source of truth**; a global SQLite index is derived from it (and from each
+lab's events) purely for cross-lab listing and fast queries, and is fully
+rebuildable by scanning `workspace/projects/*/lab.json`. Losing the global index
+loses nothing.
 
-- Select Golden Profile.
-- Set count and naming pattern.
-- Preview generated VMs.
-- Preview inherited launch-safe defaults.
-- Optionally set batch launch-safe overrides.
-- Deploy batch.
+Rules:
 
-Management VM wizard:
+- **Stable opaque string IDs** (e.g. `gld_01`, not sequential ints) so a future
+  import cannot collide.
+- **All paths lab-relative**; **no host-specific data** (no qemu binary, no
+  workspace path, no host ports) — those resolve at runtime.
+- **`schema_version`** at the top for future migration.
+- **Answer-media content is inline text** (matches the paste-in-a-textbox UX);
+  the floppy/ISO is rebuilt from it on deploy. V1 answer media is text files
+  only; binary payloads are deferred.
 
-- Create a custom persistent VM.
-- Configure disk/install source.
-- Configure hardware/QEMU/display.
-- Use project inner NIC by default.
-- Optionally add one external NAT or bridge NIC.
+Shape:
 
-VM detail views:
+```json
+{
+  "schema_version": 1,
+  "project": {
+    "name": "Corp Lab", "slug": "corp-lab",
+    "network": { "mode": "socket-mcast", "mcast_address": "239.12.34.56",
+                 "bind_address": "127.0.0.1", "mac_prefix": "52:54:0c:22" },
+    "created_at": "2026-06-06T12:00:00Z"
+  },
+  "goldens": [{
+    "id": "gld_01", "name": "winxp_corp", "slug": "winxp-corp",
+    "state": "ready", "generalized": true,
+    "disk": "goldens/winxp-corp.qcow2",
+    "hardware": { "ram_mb": 512, "cpu": 1, "display": "1024x768" },
+    "qemu": { "nic_model": "rtl8139", "disk_bus": "ide", "extra_args": [] },
+    "answer_template": {
+      "mount_format": "floppy",
+      "files": [{ "name": "sysprep.inf", "content": "[Unattended]\n..." }]
+    },
+    "builder": null
+  }],
+  "slots": [{
+    "id": "slt_01", "name": "ws01", "hostname": "WS01",
+    "golden_id": "gld_01", "state": "deployed",
+    "identity": {
+      "mac": "52:54:0c:22:00:01", "role": null,
+      "answer_media": {
+        "mount_format": "floppy",
+        "files": [{ "name": "sysprep.inf", "content": "ComputerName=WS01\n..." }]
+      }
+    },
+    "launch_config": { "ram_mb": 1024, "cpu": null, "display": null, "cd": "isos/tools.iso" },
+    "deploy": { "overlay": "slots/ws01/overlay.qcow2",
+                "answer_built": "slots/ws01/answer.img", "first_boot_done": false }
+  }],
+  "management_vms": [{
+    "id": "mvm_01", "name": "dc01", "state": "stopped",
+    "active_disk": "management/dc01/active.qcow2", "current_parent": "snp_01",
+    "hardware": { "ram_mb": 2048, "cpu": 2, "display": "1024x768" },
+    "qemu": { "nic_model": "rtl8139", "disk_bus": "ide", "extra_args": [] },
+    "inner_nic_mac": "52:54:0c:22:80:01", "external_nic": null,
+    "snapshots": [{
+      "id": "snp_01", "label": "clean-install", "description": "",
+      "disk": "management/dc01/snapshots/snp_01.qcow2", "parent": null,
+      "protected": false, "created_at": "..."
+    }]
+  }]
+}
+```
 
-- Cattle detail:
-  - Show inherited profile values.
-  - Allow launch-safe overrides.
-  - Show project network and assigned MAC.
-  - Start, stop, reload, runtime destroy, open console.
-- Management detail:
-  - Show persistent disk path.
-  - Show inner NIC and optional external NIC.
-  - Show snapshots panel with name, created time, parent/current marker, and deletion eligibility.
-  - Start, stop, runtime destroy, open console.
-  - Create snapshot, restore snapshot, delete snapshot when safe.
+Field notes:
 
-## Test Plan
+- `launch_config` values are `null` to mean "inherit golden default" — that is
+  the override resolution.
+- Snapshots nest under their VM and form a tree via `parent` + the VM's
+  `current_parent`.
+- `builder` is `null` except while a golden is `draft` (then it carries
+  `build_id`, builder disk path, install ISO, and build-time NIC toggles).
+- `external_nic` is `null`, `{ "mode": "user" }`, or `{ "mode": "tap",
+  "bridge": "<name>" }`.
 
-Unit tests:
+### Events
 
-- Golden profile lock rules.
-- Deep-copy refinalize behavior.
-- Launch-safe effective value resolution.
-- RAM override changes generated QEMU `-m` arg.
-- Console preference does not mutate disk artifacts.
-- Cattle name generation.
-- MAC and VNC port allocation.
-- Cattle overlay creation paths.
-- Identity-media rendering.
-- First-boot mount state.
-- Cattle runtime destroy preservation rules.
-- Management runtime destroy preserves persistent disk.
-- Management two-NIC QEMU argv generation.
-- Management snapshot creation creates a new active overlay.
-- Management snapshot restore creates a new active overlay from the selected snapshot.
-- Management snapshot deletion refuses snapshots with dependents.
-- Lifecycle state transitions allow and block the documented operations for
-  projects, profiles, builds, cattle batches, cattle VMs, management VMs,
-  snapshots, identity media, runtime sessions, and console sessions.
-- Restart reconciliation maps stale PID, stale QMP, missing process, mismatched
-  process, and stopped VM cases to documented states.
-- Artifact operation preflight checks reject insufficient free space, invalid
-  paths, conflicting runtime state, locked profiles, and dependent snapshots.
-- Failure taxonomy maps blocked, retryable, recoverable, cleanup-needed,
-  terminal, and unknown outcomes to operator recovery actions.
-- Import policy rejects unsupported types, path traversal, symlink escapes, and
-  duplicate destination collisions.
-- QEMU extra argument policy rejects shell-style command input and host access
-  patterns that are blocked in v1.
-- Console allocation handles preferred-port collision, exhausted port range,
-  stale session cleanup, and loopback binding.
-- Event records include severity, actor, correlation id, affected artifacts,
-  preserved artifacts, and remediation for destructive and partial-failure
-  operations.
-- Performance target checks cover cattle preview generation and event retrieval
-  using the documented scale assumptions.
+Events live in a per-lab append-only `events.jsonl` (one JSON object per line) in
+the lab root, so audit history travels with the portable lab. The global SQLite
+index ingests them for querying by project / target / severity / time; it is
+rebuilt from `events.jsonl` files.
 
-API tests with QEMU mocked:
+### Artifact layout (paths relative to the lab root)
 
-- Create project and verify default inner network.
-- Create profile.
-- Start builder.
-- Refuse finalize while builder is running.
-- Finalize after shutdown.
-- Spawn cattle.
-- Lock profile after cattle creation.
-- Update profile launch defaults.
-- Override and reset cattle launch settings.
-- Reject per-cattle network edits.
-- Destroy/redeploy cattle.
-- Create management VM with inner NIC only.
-- Create management VM with inner plus NAT NIC.
-- Create management VM with inner plus bridge NIC.
-- Create management VM snapshot while stopped.
-- Refuse management VM snapshot while running.
-- Restore management VM snapshot while stopped.
-- Refuse management VM snapshot restore while running.
-- Refuse deleting a snapshot with dependent overlays.
-- Reject bridge NIC without bridge name.
-- Block VM start when stale runtime files require reconciliation.
-- Block conflicting runtime-changing operations for the same VM.
-- Emit reconciliation events when recorded runtime state changes.
-- Emit audit events for bridge/tap external NIC confirmation.
-- Emit cleanup-needed events after partial artifact failures.
-- Return filtered event history by project, severity, target, operation, status,
-  and time range.
-- Report progress/status for long-running finalization, deploy, restore, and
-  import operations.
+- `lab.json` — portable manifest, source of truth
+- `events.jsonl` — portable append-only event log
+- `goldens/<golden>.qcow2`
+- `builds/<build_id>/disk.qcow2`
+- `slots/<slot>/overlay.qcow2` (relative backing → golden)
+- `slots/<slot>/answer.img` or `answer.iso` (built answer media; rebuilt from the
+  inline manifest content)
+- `management/<vm>/active.qcow2` (relative backing → snapshot)
+- `management/<vm>/snapshots/<snapshot-id>.qcow2`
+- `isos/` — copied install/CD media (portable)
+- `run/*.pid`, `run/*.qmp` — host-specific runtime files (excluded from portable
+  set; regenerated/reconciled on load)
 
-Manual acceptance:
+## Design Decisions (resolved)
 
-- Create a project.
-- Confirm default inner network is socket/mcast on loopback.
-- Create `winxp_corp`.
-- Boot builder from ISO.
-- Configure OS through browser console.
-- Shut down builder.
-- Finalize profile.
-- Spawn `winxp_corp_01` and `winxp_corp_02`.
-- Confirm both boot as overlays backed by the Golden Profile.
-- Confirm generated identity media is mounted on first boot.
-- Override `winxp_corp_01` RAM/display and confirm the change applies on next start.
-- Create a persistent management VM with inner network only.
-- Create a persistent management VM with inner network plus NAT.
-- Confirm cattle remain on the isolated inner network while the management VM can use its optional external NIC.
-- Shut down a management VM, create snapshot `clean-install`, boot and make changes, shut down, restore `clean-install`, and confirm the next boot uses a fresh active overlay based on that snapshot.
-- Force a cattle deploy partial failure with mocked file creation and confirm
-  successful overlays remain visible, failed items are marked, and cleanup is
-  explicit.
-- Restart the app after marking a management VM as running and confirm missing
-  QEMU process state reconciles to the documented state with an event.
-- Attempt to start a VM when its preferred VNC port is in use and confirm retry
-  or blocked behavior follows the documented console rules.
-- Attempt an import outside the workspace and confirm the UI rejects it without
-  changing records or artifacts.
-- Configure a management VM bridge/tap NIC and confirm the lab-boundary warning,
-  explicit confirmation, and audit event are shown.
-- Confirm project dashboard, VM list, event retrieval, cattle preview, and
-  long-running operation progress meet the documented performance targets or
-  record the measured variance.
+All six open mechanics are now settled:
+
+- **Project networking** — isolated socket/mcast L2, deterministic per-slot MAC,
+  DHCP/egress via operator-built management VMs, no app IPAM (see Project
+  Networking).
+- **Answer media** — OS-agnostic opaque file-set + floppy/ISO + `{{substitution}}`,
+  golden template optional, slot owns the artifact (see Answer Media).
+- **Golden build flow** — draft builder → operator install + sysprep/generalize →
+  app finalize (qemu-img convert/seal); optional build-time NAT/inner-net; builder
+  disk deleted on success (see Golden Build Flow).
+- **Management VM snapshots** — stopped-only external qcow2 tree, relative
+  backing, restore discards current active (confirmed), leaves-only delete (see
+  Management VM Snapshots).
+- **Recovery + events** — lean model: reconciliation + atomic temp-then-swap disk
+  ops + per-target concurrency + append-only events + confirmations; formal
+  taxonomy cut (see Recovery and Events).
+- **Manifest schema** — `lab.json` source of truth (opaque ids, relative paths,
+  inline answer text), per-lab `events.jsonl`, rebuildable global index (see
+  Manifest Schema).
+- **Console and display** — vendored VNC multiplexer (FastAPI + JPEG-over-WS),
+  one upstream per VM fanned out to N viewers, multiple VMs per page, plus a
+  per-VM screenshot/video/input API; free-for-all input (see Console and
+  Display).
 
 ## Assumptions
 
 - V1 is a trusted local tool bound to `127.0.0.1`.
-- Host has `qemu-system-x86_64` and `qemu-img` available.
-- QEMU socket/mcast networking is acceptable for the project inner network in v1.
-- Bridge/tap mode requires existing host networking and will not create host bridges.
-- Display resolution in v1 means console/display preference, not guaranteed guest OS desktop resolution.
-- XP/Server 2003 sysprep-style identity media is the first supported OS-specific preset.
-- Management VM snapshots are stopped-only external qcow2 snapshot chains in v1.
+- Host has `qemu-system-x86_64` and `qemu-img`.
+- Targets are Windows VMs (XP / Server 2003 era first), specialized per slot via
+  answer files; the golden is a generalized master.
+- QEMU socket/mcast networking is acceptable for the isolated inner network.
+- Bridge/tap mode requires existing host networking and never creates host
+  bridges.
+- A lab is a self-contained, relocatable directory; export/import packaging is
+  deferred but the storage constraints are honored in v1.
+- Management VM snapshots are stopped-only external qcow2 chains in v1.
+- Console uses a vendored VNC multiplexer (FastAPI + WebSocket, JPEG frames):
+  multiple viewers per VM, multiple VMs per page, plus a screenshot/video/input
+  API. The host has the proxy's Python dependencies available.
