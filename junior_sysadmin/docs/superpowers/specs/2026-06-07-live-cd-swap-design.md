@@ -121,10 +121,16 @@ answer-media CD (`answercd`) remains in `cds[]`.
 
 ### 3. API (`app.py`)
 
-- `GET /api/projects/{slug}/isos` → `[{name, size}]` listing of `isos/`.
-- `POST /api/projects/{slug}/isos` (multipart upload) → save the file into
-  `isos/`; reject path traversal and non-`.iso` filenames; return the updated
-  listing.
+- `GET /api/projects/{slug}/isos` → `[{name, size, mounted_by}]` listing of
+  `isos/`. `mounted_by` is the list of VMs whose CD field references that ISO
+  (`[{kind, id, name}]`), computed from the manifest — drives the library view's
+  "mounted by" badges and the delete guard.
+- `POST /api/projects/{slug}/isos?name=<file>.iso` (raw request body) → stream
+  the body into `isos/<name>`; reject path traversal and non-`.iso` filenames;
+  return `{name, size}`. Raw body avoids a `python-multipart` dependency.
+- `DELETE /api/projects/{slug}/isos/{name}` → remove the ISO file. Refuses with
+  `409` if any VM currently references it (`mounted_by` non-empty); eject it
+  everywhere first.
 - `POST /api/projects/{slug}/cd` with body `{kind, id, iso}` (`iso` is an
   `isos/…` relative path or `null` to eject) → calls `media.set_cd`; returns
   `{ok, applied_live}`.
@@ -135,17 +141,21 @@ answer-media CD (`answercd`) remains in `cds[]`.
 
 ### 4. UI (`web`)
 
-- `client.ts`: `isos.list(slug)`, `isos.upload(slug, file)`,
-  `cd.set(slug, {kind, id, iso})`.
-- **Console toolbar** (`ConsoleView.tsx`) — already kind-agnostic and already
-  driving `L.power`: add a CD control:
+- `client.ts`: `isos.list/upload/remove(slug, …)`, `cd.set(slug, {kind, id, iso})`.
+- **ISO Library view** (`views/Isos.tsx`, new top-level nav entry "ISOs"): the
+  primary place to manage media, independent of any console.
+  - Lists every `isos/` file with size and "mounted by `<vm>`" badges.
+  - Upload via a button and drag-and-drop onto the view (→ `isos.upload`).
+  - Delete per row, guarded: disabled/confirmed when the ISO is mounted; the
+    backend also returns `409` so the UI surfaces "eject it first".
+- **Console toolbar** (`ConsoleView.tsx`) keeps a quick per-VM mount control:
   - dropdown of `isos/` files plus an "(eject)" entry,
-  - **Mount** / **Eject** buttons,
-  - **Upload** button (hidden file input → `isos.upload` → refresh list + select),
+  - **Mount** / **Eject** buttons, **Upload** button,
   - the currently-mounted ISO name.
   - Works whether the VM is running (applies live) or stopped (persists for next
     boot); the label reflects which.
-- `useLab` store: ISO-list cache and a `setCd` action; reflect the per-VM `cd`
+- `useLab` store: ISO-list cache loaded with the lab (so the nav count shows),
+  `loadIsos`/`uploadIso`/`deleteIso`/`setCd` actions; reflect the per-VM `cd`
   from `/vms`.
 
 ## Testing
@@ -160,8 +170,9 @@ answer-media CD (`answercd`) remains in `cds[]`.
   (slot/management/golden); applies live via `FakeRuntime` and returns
   `applied_live=True` when running; persists only and returns `False` when
   stopped; `resolve_iso` rejects paths outside `isos/`.
-- **Endpoints**: `/cd` reports `applied_live` for each kind; isos list/upload;
-  upload rejects traversal and non-`.iso` names.
+- **Endpoints**: `/cd` reports `applied_live` for each kind; isos list reports
+  `mounted_by`; upload rejects traversal and non-`.iso` names; delete removes an
+  unmounted ISO and returns `409` for a mounted one.
 
 ## Out of scope
 

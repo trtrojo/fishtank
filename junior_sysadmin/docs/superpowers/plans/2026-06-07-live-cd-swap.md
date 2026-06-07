@@ -24,10 +24,13 @@
 - `tests/fakes.py` (modify) — `FakeRuntime.change_medium` recorder.
 
 **Frontend (`web/src/`):**
-- `api/client.ts` (modify) — `isos.list`/`isos.upload`/`cd.set`.
+- `api/client.ts` (modify) — `isos.list/upload/remove`, `cd.set`.
 - `api/types.ts` (modify) — `cd` on slot & golden VM types.
-- `store/useLab.ts` (modify) — `isos` state, `loadIsos`, `setCd`; surface `cd` in slot/golden normalizers.
-- `views/ConsoleView.tsx` (modify) — CD mount/eject/upload control in the toolbar.
+- `store/normalize.ts` (modify) — surface `cd` in `normGolden`/`normSlot`.
+- `store/useLab.ts` (modify) — `isos` state loaded with the lab; `loadIsos`/`uploadIso`/`deleteIso`/`setCd`.
+- `views/Isos.tsx` (**create**) — ISO library view: list, sizes, mounted-by badges, drag/drop upload, guarded delete.
+- `App.tsx` + `shell/Sidebar.tsx` (modify) — register the "ISOs" view + nav entry/count.
+- `views/ConsoleView.tsx` (modify) — quick CD mount/eject/upload control in the toolbar.
 
 ---
 
@@ -383,6 +386,17 @@ def test_set_field_per_kind():
 def test_set_field_golden_without_builder_raises():
     with pytest.raises(media.MediaError):
         media._set_field({}, "golden", "isos/a.iso")
+
+
+def test_iso_mounts_groups_by_path():
+    class _Lab:
+        slots = [{"id": "s1", "hostname": "WS1", "launch_config": {"cd": "isos/a.iso"}}]
+        management_vms = [{"id": "m1", "name": "dc01", "cd": "isos/a.iso"}]
+        goldens = [{"id": "g1", "name": "w10", "builder": {"install_iso": "isos/b.iso"}}]
+    mounts = media.iso_mounts(_Lab)
+    assert {x["id"] for x in mounts["isos/a.iso"]} == {"s1", "m1"}
+    assert mounts["isos/b.iso"][0]["id"] == "g1"
+    assert "isos/none.iso" not in mounts
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -488,6 +502,28 @@ def set_cd(workspace_root: Path, slug: str, kind: str, vm_id: str, index: Index,
     return applied
 
 
+def iso_mounts(lab) -> dict[str, list[dict]]:
+    """Map each referenced ISO (its isos/ rel path) to the VMs that mount it,
+    as [{kind, id, name}]. Powers the library's 'mounted by' badges and the
+    delete guard."""
+    out: dict[str, list[dict]] = {}
+
+    def add(cd_rel, kind, vid, name):
+        if cd_rel:
+            out.setdefault(cd_rel, []).append({"kind": kind, "id": vid, "name": name})
+
+    for d in lab.slots:
+        add(d.get("launch_config", {}).get("cd"), "slot", d["id"],
+            d.get("hostname") or d.get("name"))
+    for d in lab.management_vms:
+        add(d.get("cd"), "management", d["id"], d.get("name"))
+    for d in lab.goldens:
+        b = d.get("builder")
+        if b:
+            add(b.get("install_iso"), "golden", d["id"], d.get("name"))
+    return out
+
+
 def _emit(root: Path, slug: str, index: Index, kind: str, vm_id: str,
           message: str, now: str | None) -> None:
     event = Event(
@@ -554,7 +590,7 @@ def test_upload_then_list(client):
     assert r.status_code == 201
     assert r.json() == {"name": "tools.iso", "size": 8}
     listing = client.get("/api/projects/corp-lab/isos").json()
-    assert listing == [{"name": "tools.iso", "size": 8}]
+    assert listing == [{"name": "tools.iso", "size": 8, "mounted_by": []}]
 
 
 def test_upload_rejects_traversal(client):
@@ -569,20 +605,57 @@ def test_upload_rejects_non_iso(client):
 
 def test_isos_unknown_project_404(client):
     assert client.get("/api/projects/nope/isos").status_code == 404
+
+
+def test_delete_unmounted_iso(client):
+    client.post("/api/projects/corp-lab/isos?name=tools.iso", content=b"x")
+    assert client.delete("/api/projects/corp-lab/isos/tools.iso").status_code == 204
+    assert client.get("/api/projects/corp-lab/isos").json() == []
+
+
+def test_delete_missing_iso_404(client):
+    assert client.delete("/api/projects/corp-lab/isos/ghost.iso").status_code == 404
+
+
+def test_mounted_by_and_delete_guard(client, tmp_path):
+    client.post("/api/projects/corp-lab/isos?name=tools.iso", content=b"x")
+    base = tmp_path / "base.iso"; base.write_text("i")
+    mid = client.post("/api/projects/corp-lab/managements",
+                      json={"name": "dc01", "install_iso": str(base), "disk_size_gb": 20}).json()["id"]
+    client.post("/api/projects/corp-lab/cd",
+                json={"kind": "management", "id": mid, "iso": "isos/tools.iso"})
+    listing = client.get("/api/projects/corp-lab/isos").json()
+    tools = next(i for i in listing if i["name"] == "tools.iso")
+    assert tools["mounted_by"][0]["id"] == mid
+    r = client.delete("/api/projects/corp-lab/isos/tools.iso")
+    assert r.status_code == 409
 ```
+
+Note: `test_mounted_by_and_delete_guard` exercises `POST /cd` (Task 6) too, so it
+passes only once both Task 5 and Task 6 are implemented. Run it at the end of
+Task 6.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `python -m pytest tests/test_app_isos.py -q`
 Expected: FAIL — endpoints return 404 (routes not defined).
 
-- [ ] **Step 3: Add `Request` import and the two endpoints**
+- [ ] **Step 3: Add imports and the three ISO endpoints**
 
 In `app.py`, change the FastAPI import (line 11) to include `Request`:
 
 ```python
 from fastapi import FastAPI, HTTPException, Request
 ```
+
+Add `media` to the service import (line 15) — used here for `iso_mounts` and again
+for `/cd` in Task 6:
+
+```python
+from . import goldens, management, media, power, projects, slots
+```
+
+(`read_lab` is already imported at line 18.)
 
 Add these endpoints after the `/vms` / `bulk_power` block (after line 407, still inside `create_app`):
 
@@ -593,10 +666,13 @@ Add these endpoints after the `/vms` / `bulk_power` block (after line 407, still
             projects.get_project(config.workspace_root, slug)
         except projects.ProjectNotFoundError:
             raise HTTPException(status_code=404, detail="project not found")
-        isos_dir = config.workspace_root / "projects" / slug / "isos"
+        root = config.workspace_root / "projects" / slug
+        isos_dir = root / "isos"
         if not isos_dir.is_dir():
             return []
-        return [{"name": p.name, "size": p.stat().st_size}
+        mounts = media.iso_mounts(read_lab(root))
+        return [{"name": p.name, "size": p.stat().st_size,
+                 "mounted_by": mounts.get(f"isos/{p.name}", [])}
                 for p in sorted(isos_dir.iterdir())
                 if p.is_file() and p.suffix.lower() == ".iso"]
 
@@ -616,18 +692,37 @@ Add these endpoints after the `/vms` / `bulk_power` block (after line 407, still
             async for chunk in request.stream():
                 fh.write(chunk)
         return {"name": name, "size": dest.stat().st_size}
+
+    @app.delete("/api/projects/{slug}/isos/{name}", status_code=204)
+    def delete_iso(slug: str, name: str) -> None:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        if Path(name).name != name:
+            raise HTTPException(status_code=400, detail="invalid ISO filename")
+        root = config.workspace_root / "projects" / slug
+        dest = root / "isos" / name
+        if not dest.is_file():
+            raise HTTPException(status_code=404, detail="iso not found")
+        mounts = media.iso_mounts(read_lab(root)).get(f"isos/{name}", [])
+        if mounts:
+            names = ", ".join(m["name"] for m in mounts)
+            raise HTTPException(status_code=409,
+                                detail=f"ISO is mounted by {names}; eject it first")
+        dest.unlink()
 ```
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `python -m pytest tests/test_app_isos.py -q`
-Expected: PASS.
+Run: `python -m pytest tests/test_app_isos.py -q --deselect tests/test_app_isos.py::test_mounted_by_and_delete_guard`
+Expected: PASS. (`test_mounted_by_and_delete_guard` depends on `POST /cd` from Task 6 — it runs green at the end of Task 6.)
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add junior_sysadmin/app.py tests/test_app_isos.py
-git commit -m "feat(api): list isos/ library and upload ISOs via raw body"
+git commit -m "feat(api): isos library list (mounted_by) + raw-body upload + guarded delete"
 ```
 
 ---
@@ -719,13 +814,8 @@ Expected: FAIL — `/cd` route missing and `/vms` has no `cd` key.
 
 - [ ] **Step 3: Import `media`, add the `SetCd` model, the `cd` field, and the endpoint**
 
-In `app.py`, add `media` to the service import (line 15):
-
-```python
-from . import goldens, management, media, power, projects, slots
-```
-
-Add the request model next to the other `BaseModel`s (after `PowerRequest`, line ~92):
+In `app.py`, `media` is already imported (Task 5). Add the request model next to
+the other `BaseModel`s (after `PowerRequest`, line ~92):
 
 ```python
 class SetCd(BaseModel):
@@ -769,8 +859,8 @@ Add the endpoint after `bulk_power` (after line 407):
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `python -m pytest tests/test_app_cd.py tests/test_app_vms.py -q`
-Expected: PASS (existing `/vms` tests still green with the added `cd` key).
+Run: `python -m pytest tests/test_app_cd.py tests/test_app_vms.py tests/test_app_isos.py -q`
+Expected: PASS — including `test_mounted_by_and_delete_guard` (deferred from Task 5) and the existing `/vms` tests with the added `cd` key.
 
 - [ ] **Step 5: Run the full backend suite**
 
@@ -813,6 +903,14 @@ test("isos.upload POSTs raw file body with name query", async () => {
   expect(opts.body).toBe(file);
 });
 
+test("isos.remove DELETEs the file", async () => {
+  const f = mockFetch({}, true, 204);
+  await api.isos.remove("rt", "a.iso");
+  const [url, opts] = (f as any).mock.calls[0];
+  expect(url).toBe("/api/projects/rt/isos/a.iso");
+  expect(opts.method).toBe("DELETE");
+});
+
 test("cd.set POSTs kind/id/iso", async () => {
   const f = mockFetch({ ok: true, applied_live: true });
   await api.cd.set("rt", { kind: "management", id: "m1", iso: "isos/x.iso" });
@@ -834,11 +932,14 @@ In `web/src/api/client.ts`, add after the `control` block (line ~85, before `con
 
 ```typescript
   isos: {
-    list: (slug: string) => req<{ name: string; size: number }[]>(`${P(slug)}/isos`),
+    list: (slug: string) =>
+      req<{ name: string; size: number; mounted_by: { kind: string; id: string; name: string }[] }[]>(`${P(slug)}/isos`),
     upload: (slug: string, file: File) =>
       req<{ name: string; size: number }>(
         `${P(slug)}/isos?name=${encodeURIComponent(file.name)}`,
         { method: "POST", body: file }),
+    remove: (slug: string, name: string) =>
+      req<void>(`${P(slug)}/isos/${encodeURIComponent(name)}`, del),
   },
   cd: {
     set: (slug: string, b: { kind: string; id: string; iso: string | null }) =>
@@ -866,47 +967,109 @@ git commit -m "feat(web): isos + cd client API and cd on vm types"
 
 ---
 
-## Task 8: Frontend — store action + ConsoleView CD control
+## Task 8: Frontend — store (isos state + cd normalizers + actions)
 
 **Files:**
-- Modify: `web/src/store/useLab.ts` (normalizers + returned action object), `web/src/views/ConsoleView.tsx` (toolbar)
+- Modify: `web/src/store/normalize.ts` (add `cd` to `normGolden`/`normSlot`), `web/src/store/useLab.ts` (isos state, reload, actions)
 - Test: `web/src/test/store.test.ts`
 
-- [ ] **Step 1: Write the failing store test**
+- [ ] **Step 1: Write the failing store tests + isos mock**
 
-In `web/src/test/store.test.ts`, follow the file's existing harness for rendering the hook and add a test that `setCd` calls `api.cd.set` with the console VM's kind/id and the given ISO, then refreshes. Use the existing mock/setup pattern in that file; the assertion core is:
+In `web/src/test/store.test.ts`, add an `api.isos.list` mock to `beforeEach` (so `reload`'s `Promise.all` resolves):
 
 ```typescript
-// after selecting a running management VM console (uid "mgmt:m1"):
-await act(() => result.current.setCd("mgmt:m1", "isos/tools.iso"));
-expect(cdSet).toHaveBeenCalledWith(SLUG, { kind: "management", id: "m1", iso: "isos/tools.iso" });
+  vi.spyOn(api.isos, "list").mockResolvedValue([]);
 ```
 
-(`kind` maps `mgmt` → `management` via the existing `kindMap(kind).power` helper used by `power`.)
+Extend the normalizer tests:
 
-- [ ] **Step 2: Run the test to verify it fails**
+```typescript
+test("normGolden carries builder install_iso as cd", () => {
+  const g = normGolden({ id: "g1", name: "w10", state: "draft", running: false,
+    builder: { install_iso: "isos/win.iso" } });
+  expect(g.cd).toBe("isos/win.iso");
+});
+
+test("normSlot carries launch_config cd", () => {
+  const raw = { id: "s1", name: "a", hostname: "WIN-A1", golden_id: "g1", state: "deployed",
+    identity: { mac: "x", role: null }, running: false, launch_config: { cd: "isos/t.iso" } };
+  expect(normSlot(raw, "win10").cd).toBe("isos/t.iso");
+});
+```
+
+Add store action tests:
+
+```typescript
+test("setCd maps uid kind→power and posts via api.cd.set", async () => {
+  const set = vi.spyOn(api.cd, "set").mockResolvedValue({ ok: true, applied_live: false });
+  const { result } = renderHook(() => useLab());
+  await waitFor(() => expect(result.current.activeSlug).toBe("rt"));
+  await act(async () => { await result.current.setCd("mgmt:m1", "isos/tools.iso"); });
+  expect(set).toHaveBeenCalledWith("rt", { kind: "management", id: "m1", iso: "isos/tools.iso" });
+});
+
+test("deleteIso calls api.isos.remove", async () => {
+  const rm = vi.spyOn(api.isos, "remove").mockResolvedValue(undefined as any);
+  const { result } = renderHook(() => useLab());
+  await waitFor(() => expect(result.current.activeSlug).toBe("rt"));
+  await act(async () => { await result.current.deleteIso("tools.iso"); });
+  expect(rm).toHaveBeenCalledWith("rt", "tools.iso");
+});
+```
+
+- [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `cd web && npx vitest run src/test/store.test.ts`
-Expected: FAIL — `setCd` is not on the store.
+Expected: FAIL — `normGolden().cd`/`normSlot().cd` undefined; `setCd`/`deleteIso` not on the store.
 
-- [ ] **Step 3: Add `isos` state, `loadIsos`, and `setCd` to the store; surface `cd` in normalizers**
+- [ ] **Step 3: Add `cd` to the normalizers**
+
+In `web/src/store/normalize.ts`, add `cd` to the returned objects:
+
+```typescript
+// in normGolden's return object:
+    cd: raw.builder?.install_iso ?? null,
+```
+```typescript
+// in normSlot's return object:
+    cd: raw.launch_config?.cd ?? null,
+```
+
+- [ ] **Step 4: Add isos state, reload, and actions to the store**
 
 In `web/src/store/useLab.ts`:
 
-- Add ISO state near the other `useState` hooks (line ~21):
+- Add ISO state near the other `useState` hooks (after line 19):
 
 ```typescript
-  const [isos, setIsos] = useState<{ name: string; size: number }[]>([]);
+  const [isos, setIsos] = useState<{ name: string; size: number; mounted_by: { kind: string; id: string; name: string }[] }[]>([]);
 ```
 
-- In the normalizers that build slot and golden VM objects (the `map(l.goldens, ...)`/`map(l.slots, ...)` path, line ~157 and the per-kind `norm*` functions), include `cd` from the API response: golden from `g.cd` (the `/goldens` list returns `builder.install_iso`; if absent, fall back to `g.builder?.install_iso ?? null`), slot from `s.launch_config?.cd ?? null`. Match the existing camel-casing approach used for mvm `cd`.
+- In `reload`, add `api.isos.list(slug)` to the `Promise.all` and set it. Change the destructuring (line 44-47) to:
 
-- Add to the returned store object (near `power`, line ~115):
+```typescript
+      const [gRaw, sRaw, mRaw, eRaw, iRaw] = await Promise.all([
+        api.goldens.list(slug), api.slots.list(slug),
+        api.managements.list(slug), api.projects.events(slug),
+        api.isos.list(slug),
+      ]);
+```
+
+and after `const events = eRaw.map(normEvent);` add:
+
+```typescript
+      setIsos(iRaw);
+```
+
+- In `switchProject` (line ~108), reset isos alongside the other resets: add `setIsos([]);`.
+
+- Add to the returned store object (near `power`, line ~109-116):
 
 ```typescript
     isos,
     loadIsos: () => api.isos.list(activeSlug).then(setIsos),
     uploadIso: (file: File) => api.isos.upload(activeSlug, file).then(() => api.isos.list(activeSlug).then(setIsos)),
+    deleteIso: (name: string) => run(() => api.isos.remove(activeSlug, name)).then(() => api.isos.list(activeSlug).then(setIsos)),
     setCd: (uid: string, iso: string | null) => {
       const { kind, id } = splitUid(uid);
       return run(() => api.cd.set(activeSlug, { kind: kindMap(kind).power, id, iso }));
@@ -915,22 +1078,163 @@ In `web/src/store/useLab.ts`:
 
 (`run(...)` is the existing helper that performs the call and refreshes the lab; reuse it exactly as the other actions do.)
 
-- [ ] **Step 4: Run the store test to verify it passes**
+- [ ] **Step 5: Run the store tests to verify they pass**
 
 Run: `cd web && npx vitest run src/test/store.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Add the CD control to the ConsoleView toolbar**
+- [ ] **Step 6: Commit**
 
-In `web/src/views/ConsoleView.tsx`, load the ISO list on mount (alongside the existing `useEffect`):
+```bash
+git add web/src/store/normalize.ts web/src/store/useLab.ts web/src/test/store.test.ts
+git commit -m "feat(web): isos store state, cd normalizers, mount/upload/delete actions"
+```
+
+---
+
+## Task 9: Frontend — ISO Library view + nav entry
+
+**Files:**
+- Create: `web/src/views/Isos.tsx`
+- Modify: `web/src/App.tsx` (view switch), `web/src/shell/Sidebar.tsx` (NAV + counts)
+
+- [ ] **Step 1: Create the ISO Library view**
+
+Create `web/src/views/Isos.tsx`:
 
 ```tsx
-  useEffect(() => { L.loadIsos(); }, [L.activeSlug]);
+import { useRef, useState } from "react";
+import type { LabStore } from "../store/useLab";
+import { type Tokens, MONO } from "../ui/tokens";
+import { Btn } from "../ui/components";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+
+function fmtSize(n: number): string {
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
+  if (n >= 1e6) return (n / 1e6).toFixed(0) + " MB";
+  if (n >= 1e3) return (n / 1e3).toFixed(0) + " KB";
+  return n + " B";
+}
+
+export function IsosView({ L, t }: { L: LabStore; t: Tokens }) {
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
+  const [drag, setDrag] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const upload = (files: FileList | null) => {
+    for (const f of Array.from(files ?? []))
+      if (f.name.toLowerCase().endsWith(".iso")) L.uploadIso(f);
+  };
+
+  return (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, padding: 16, gap: 12 }}>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span style={{ fontFamily: MONO, fontSize: 13, color: t.txt, fontWeight: 600 }}>ISO library</span>
+        <div style={{ flex: 1 }} />
+        <Btn t={t} size="sm" variant="primary" onClick={() => fileRef.current?.click()}>Upload ISO</Btn>
+        <input ref={fileRef} type="file" accept=".iso" multiple style={{ display: "none" }}
+          onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
+      </div>
+
+      <div
+        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}
+        style={{ flex: 1, minHeight: 0, overflow: "auto", borderRadius: 8,
+          border: `1px dashed ${drag ? t.accent : t.line}`, background: drag ? t.accentSoft : t.panel }}>
+        {L.isos.length === 0 ? (
+          <div style={{ padding: 40, textAlign: "center", fontFamily: MONO, fontSize: 12, color: t.txt3 }}>
+            No ISOs. Drop files here or use Upload.
+          </div>
+        ) : L.isos.map((iso) => (
+          <div key={iso.name} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderBottom: `1px solid ${t.lineSoft}` }}>
+            <span style={{ fontFamily: MONO, fontSize: 12, color: t.txt, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{iso.name}</span>
+            <span style={{ fontFamily: MONO, fontSize: 10.5, color: t.txt3, width: 70, textAlign: "right" }}>{fmtSize(iso.size)}</span>
+            {iso.mounted_by.map((m) => (
+              <span key={m.id} title="mounted by" style={{ fontFamily: MONO, fontSize: 10, color: t.accent, background: t.accentSoft, borderRadius: 4, padding: "2px 6px" }}>
+                {m.name}
+              </span>
+            ))}
+            <Btn t={t} size="sm" variant="subtle"
+              disabled={iso.mounted_by.length > 0}
+              title={iso.mounted_by.length > 0 ? "Eject from all VMs first" : "Delete ISO"}
+              onClick={() => setConfirm({ title: `Delete ${iso.name}?`, run: () => L.deleteIso(iso.name) })}>
+              Delete
+            </Btn>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+```
+
+- [ ] **Step 2: Wire the view into `App.tsx`**
+
+In `web/src/App.tsx`, import the view and add it to the `View` switch:
+
+```tsx
+import { IsosView } from "./views/Isos";
+```
+
+```tsx
+    L.view === "isos" ? IsosView :
+```
+
+(insert the line in the `View =` chain, e.g. right after the `"mgmt"` branch).
+
+- [ ] **Step 3: Add the nav entry + count in `Sidebar.tsx`**
+
+In `web/src/shell/Sidebar.tsx`, add to the `NAV` array (line 6-12):
+
+```typescript
+  ["isos", "ISOs", true],
+```
+
+(place it after the `"mgmt"` row). Add the count to the `counts` map (line 31-35):
+
+```typescript
+    isos: L.isos.length,
+```
+
+- [ ] **Step 4: Typecheck + build**
+
+Run: `cd web && npm run build`
+Expected: PASS — confirms `IsosView`, `L.isos[].mounted_by`, `L.uploadIso`, `L.deleteIso`, and the new tokens/props all typecheck.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add web/src/views/Isos.tsx web/src/App.tsx web/src/shell/Sidebar.tsx
+git commit -m "feat(web): ISO library view with upload, mounted-by badges, guarded delete"
+```
+
+---
+
+## Task 10: Frontend — Console toolbar quick mount control
+
+**Files:**
+- Modify: `web/src/views/ConsoleView.tsx`
+- Test: `web/src/test/` (build-verified; covered by store tests for the action)
+
+- [ ] **Step 1: Add local state to ConsoleView**
+
+In `web/src/views/ConsoleView.tsx`, after the existing `consoleRef` (line ~12) add:
+
+```tsx
   const fileRef = useRef<HTMLInputElement>(null);
   const [sel, setSel] = useState("");
 ```
 
-In the header toolbar (after the `Ctrl+Alt+Del`/`Win`/`Alt+Tab` buttons, before the `Close` divider, line ~57), add the CD control. `vm.cd` shows what is mounted:
+(`useRef`/`useState` are already imported in this file.)
+
+- [ ] **Step 2: Add the CD control to the toolbar**
+
+In the header toolbar, after the `Alt+Tab` button and before the `Close` divider (line ~57), insert. `vm.cd` shows what is mounted; ISOs come from the store (`L.isos`, kept fresh by the lab poll):
 
 ```tsx
         <div style={{ width: 1, height: 20, background: t.line, margin: "0 4px" }} />
@@ -938,7 +1242,7 @@ In the header toolbar (after the `Ctrl+Alt+Del`/`Win`/`Alt+Tab` buttons, before 
           CD {vm.cd ? vm.cd.split("/").pop() : "(empty)"}
         </span>
         <select value={sel} onChange={(e) => setSel(e.target.value)}
-          style={{ fontFamily: MONO, fontSize: 11, background: t.bg2, color: t.txt, border: `1px solid ${t.line}` }}>
+          style={{ fontFamily: MONO, fontSize: 11, background: t.panel, color: t.txt, border: `1px solid ${t.line}`, borderRadius: 6, padding: "3px 6px" }}>
           <option value="">— select ISO —</option>
           {L.isos.map((i) => <option key={i.name} value={`isos/${i.name}`}>{i.name}</option>)}
         </select>
@@ -949,26 +1253,26 @@ In the header toolbar (after the `Ctrl+Alt+Del`/`Win`/`Alt+Tab` buttons, before 
           onChange={(e) => { const f = e.target.files?.[0]; if (f) L.uploadIso(f); e.target.value = ""; }} />
 ```
 
-- [ ] **Step 6: Typecheck + build the frontend**
+- [ ] **Step 3: Typecheck + build**
 
 Run: `cd web && npm run build`
-Expected: PASS — `tsc --noEmit` clean (confirms `vm.cd`, `L.isos`, `L.setCd`, `L.loadIsos`, `L.uploadIso` all typecheck) and Vite build succeeds.
+Expected: PASS — confirms `vm.cd`, `L.isos`, `L.setCd`, `L.uploadIso` typecheck.
 
-- [ ] **Step 7: Run the full frontend test suite**
+- [ ] **Step 4: Run the full frontend test suite**
 
 Run: `cd web && npx vitest run`
 Expected: PASS.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add web/src/store/useLab.ts web/src/views/ConsoleView.tsx web/src/test/store.test.ts
-git commit -m "feat(web): CD mount/eject/upload control in the console toolbar"
+git add web/src/views/ConsoleView.tsx
+git commit -m "feat(web): quick CD mount/eject/upload control in the console toolbar"
 ```
 
 ---
 
-## Task 9: Manual end-to-end verification
+## Task 11: Manual end-to-end verification
 
 **Files:** none (verification only)
 
@@ -976,15 +1280,23 @@ git commit -m "feat(web): CD mount/eject/upload control in the console toolbar"
 
 Run: `cd web && npm run build` then start the app per the project's run instructions (e.g. `python -m junior_sysadmin`). Open Mission Control.
 
-- [ ] **Step 2: Verify live mount on a running management VM**
+- [ ] **Step 2: Verify the ISO Library view**
 
-Create or start a management VM, open its console, Upload or select an ISO from the dropdown, click **Mount**. Confirm in the guest that the CD appears (or check the QMP `.log` next to the run socket for a `blockdev-change-medium` with no error). Click **Eject** and confirm removal. The toolbar `CD …` label should update after refresh.
+Open the **ISOs** nav entry. Drag an `.iso` onto the drop zone (and try the **Upload ISO** button) — it appears in the list with its size. Confirm the sidebar count increments.
 
-- [ ] **Step 3: Verify persistence**
+- [ ] **Step 3: Verify live mount on a running management VM**
+
+Start a management VM, open its console, pick the ISO from the toolbar dropdown, click **Mount**. Confirm in the guest that the CD appears (or check the QMP `.log` next to the run socket for a `blockdev-change-medium` with no error). In the ISOs view the row now shows a "mounted by" badge with the VM name. Click **Eject** and confirm removal.
+
+- [ ] **Step 4: Verify the delete guard**
+
+In the ISOs view, the **Delete** button is disabled while an ISO is mounted. Eject it, then delete — it disappears and the count decrements. (Deleting a still-mounted ISO via the API returns `409`.)
+
+- [ ] **Step 5: Verify persistence**
 
 Stop and restart the VM; confirm the last-mounted ISO is still attached at boot (the `cd` field survived in `lab.json`).
 
-- [ ] **Step 4: Verify a slot and a golden builder**
+- [ ] **Step 6: Verify a slot and a golden builder**
 
 Repeat the mount/eject on a running slot and a draft golden builder console to confirm the single channel works for every kind.
 
@@ -994,17 +1306,21 @@ Repeat the mount/eject on a running slot and a draft golden builder console to c
 
 **Spec coverage:**
 - Always-present empty drive → Task 1. ✓
+- `cd_boot` decoupling (slots stay disk-boot) → Task 2. ✓
 - `change_medium` QMP op (mount/eject) → Task 3. ✓
-- Single `media.set_cd` (validate + persist + live) → Task 4; per-kind field switch in `_set_field`. ✓
-- Slot CD routed through `cd0` → Task 2. ✓
-- ISO library list + upload → Task 5. ✓
+- Single `media.set_cd` (validate + persist + live) + `iso_mounts` → Task 4. ✓
+- ISO library list (`mounted_by`) + raw-body upload + guarded delete → Task 5. ✓
 - `POST /cd` + `cd` on `/vms` → Task 6. ✓
-- UI control (dropdown/mount/eject/upload) → Tasks 7-8. ✓
-- Builders included, persisting to `install_iso` → Task 4 `_set_field` golden branch; Task 9 step 4. ✓
-- Testing coverage (argv, change_medium, media, endpoints) → Tasks 1,3,4,5,6. ✓
+- Client API (`isos.list/upload/remove`, `cd.set`) + types → Task 7. ✓
+- Store (isos state, cd normalizers, mount/upload/delete/setCd) → Task 8. ✓
+- ISO Library view (list, sizes, mounted-by badges, drag/drop upload, guarded delete) + nav → Task 9. ✓
+- Console quick mount control → Task 10. ✓
+- Builders included, persisting to `install_iso` → Task 4 `_set_field`; Task 11 step 6. ✓
 
-**Type/name consistency:** `cd_boot` (Tasks 1-2), `CD_DEVICE_ID = "cd0dev"` (Tasks 1,3), `change_medium(qmp_path, iso_path)` (Task 3, used in Task 4), `media.set_cd(workspace_root, slug, kind, vm_id, index, runtime, cd_rel)` (Task 4, called identically in Task 6), `FakeRuntime.media_changes` list of `(qmp, iso|None)` (Task 3, asserted in Task 6), `api.cd.set`/`api.isos` (Task 7, used in Task 8). Consistent.
+**Type/name consistency:** `cd_boot` (Tasks 1-2); `CD_DEVICE_ID = "cd0dev"` (Tasks 1,3); `change_medium(qmp_path, iso_path)` (Task 3, used in Task 4); `media.set_cd(workspace_root, slug, kind, vm_id, index, runtime, cd_rel)` and `media.iso_mounts(lab)` (Task 4, called in Tasks 5-6); `FakeRuntime.media_changes` (Task 3, asserted in Task 6); list item shape `{name, size, mounted_by}` (Task 5, typed in Task 7, rendered in Task 9); `api.isos.{list,upload,remove}`/`api.cd.set` (Task 7, used in Tasks 8-10); `L.isos/loadIsos/uploadIso/deleteIso/setCd` (Task 8, used in Tasks 9-10). Consistent.
 
 **Decoupling note:** boot order moved from "`cd_iso` present" to the explicit `cd_boot` flag so routing a slot's CD through `cd0` does not change slot boot behavior (Task 2 preserves builder/management boot-from-CD, slots stay disk-boot).
 
-**Assumption (from spec):** the `ide-cd` device attaches regardless of `disk_bus`. Verified harmless in the gated `test_runtime_qemu.py` smoke (Task 6 step 5 / Task 9).
+**Token check:** all referenced theme tokens (`panel`, `accent`, `accentSoft`, `line`, `lineSoft`, `txt`/`txt2`/`txt3`) exist in `tokens.ts`; the earlier `bg2` typo was corrected to `panel`. `Btn` supports `disabled`/`title`/`variant`/`size`.
+
+**Assumption (from spec):** the `ide-cd` device attaches regardless of `disk_bus`. Verified harmless in the gated `test_runtime_qemu.py` smoke (Task 6 step 5 / Task 11).
