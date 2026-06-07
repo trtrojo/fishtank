@@ -73,4 +73,108 @@ class Runtime(Protocol):
                     arguments: dict | None = None) -> dict: ...
 
 
-# QemuRuntime is implemented in the next task.
+class QemuRuntime:
+    """Real Runtime backed by qemu-img, qemu-system, /proc, signals, and QMP."""
+
+    def __init__(self, qemu_binary: str = "qemu-system-x86_64",
+                 qemu_img: str = "qemu-img", qmp_timeout: float = 5.0) -> None:
+        self.qemu_binary = qemu_binary
+        self.qemu_img = qemu_img
+        self.qmp_timeout = qmp_timeout
+
+    # --- disk ops -------------------------------------------------------
+    def create_disk(self, path: Path, size_gb: int) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([self.qemu_img, "create", "-f", "qcow2",
+                        str(path), f"{size_gb}G"], check=True,
+                       capture_output=True)
+
+    def create_overlay(self, path: Path, backing: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([self.qemu_img, "create", "-f", "qcow2",
+                        "-b", str(backing), "-F", "qcow2", str(path)],
+                       check=True, capture_output=True)
+
+    def seal(self, src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([self.qemu_img, "convert", "-O", "qcow2",
+                        str(src), str(dst)], check=True, capture_output=True)
+
+    # --- process ops ----------------------------------------------------
+    def launch(self, spec: LaunchSpec) -> int:
+        argv = build_qemu_argv(spec, self.qemu_binary)
+        log = Path(spec.qmp_path).with_suffix(".log")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        out = open(log, "ab")
+        proc = subprocess.Popen(argv, stdout=out, stderr=out,
+                                start_new_session=True)
+        out.close()  # child inherited its own fd copy; release the parent's
+        return proc.pid
+
+    def process_alive(self, pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def process_cmdline(self, pid: int) -> list[str] | None:
+        try:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        parts = raw.split(b"\x00")
+        return [p.decode("utf-8", "replace") for p in parts if p]
+
+    def terminate(self, pid: int, force: bool = False) -> None:
+        if not self.process_alive(pid):
+            return
+        try:
+            os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    # --- QMP ------------------------------------------------------------
+    def qmp_execute(self, qmp_path: Path, command: str,
+                    arguments: dict | None = None) -> dict:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.qmp_timeout)
+        try:
+            sock.connect(str(qmp_path))
+        except OSError as exc:
+            sock.close()
+            raise QmpError(f"QMP connect failed for {qmp_path}: {exc}") from exc
+        f = sock.makefile("rwb", buffering=0)
+        try:
+            f.readline()  # greeting
+            self._qmp_send(f, "qmp_capabilities")
+            self._qmp_read(f)
+            self._qmp_send(f, command, arguments)
+            return self._qmp_read(f)
+        finally:
+            f.close()
+            sock.close()
+
+    @staticmethod
+    def _qmp_send(f, command: str, arguments: dict | None = None) -> None:
+        msg = {"execute": command}
+        if arguments is not None:
+            msg["arguments"] = arguments
+        f.write((json.dumps(msg) + "\n").encode())
+
+    @staticmethod
+    def _qmp_read(f) -> dict:
+        while True:
+            line = f.readline()
+            if not line:
+                raise QmpError("QMP connection closed unexpectedly")
+            msg = json.loads(line)
+            if "event" in msg:  # skip async events, wait for a return/error
+                continue
+            if "error" in msg:
+                raise QmpError(str(msg["error"]))
+            return msg
