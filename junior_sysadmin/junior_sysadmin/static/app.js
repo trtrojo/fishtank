@@ -19,7 +19,7 @@ async function refreshProjects() {
     const name = document.createElement("span");
     name.textContent = `${p.name} (${p.slug})`;
     name.className = "link";
-    name.onclick = () => showEvents(p.slug, p.name);
+    name.onclick = () => { showEvents(p.slug, p.name); selectProject(p.slug); };
     const del = document.createElement("button");
     del.textContent = "Delete";
     del.onclick = async () => {
@@ -56,5 +56,104 @@ document.getElementById("project-form").addEventListener("submit", async (ev) =>
   refreshProjects();
 });
 
-document.getElementById("refresh").addEventListener("click", refreshProjects);
+document.getElementById("refresh").addEventListener("click", () => {
+  refreshProjects();
+  refreshGoldens();
+});
 refreshProjects();
+
+// --- goldens ---
+let selectedSlug = null;
+
+const goldenApi = {
+  list: (slug) => fetch(`/api/projects/${slug}/goldens`).then((r) => r.json()),
+  create: (slug, body) =>
+    fetch(`/api/projects/${slug}/goldens`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  start: (slug, gid) => fetch(`/api/projects/${slug}/goldens/${gid}/start`, { method: "POST" }),
+  stop: (slug, gid) =>
+    fetch(`/api/projects/${slug}/goldens/${gid}/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true }),
+    }),
+  finalize: (slug, gid) =>
+    fetch(`/api/projects/${slug}/goldens/${gid}/finalize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm_generalized: true }),
+    }),
+  clone: (slug, gid, name) =>
+    fetch(`/api/projects/${slug}/goldens/${gid}/clone`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  remove: (slug, gid) => fetch(`/api/projects/${slug}/goldens/${gid}`, { method: "DELETE" }),
+};
+
+function selectProject(slug) {
+  selectedSlug = slug;
+  document.getElementById("goldens-title").textContent = `Goldens — ${slug}`;
+  document.getElementById("goldens-hint").classList.add("hidden");
+  document.getElementById("golden-form").classList.remove("hidden");
+  refreshGoldens();
+}
+
+async function refreshGoldens() {
+  if (!selectedSlug) return;
+  const goldens = await goldenApi.list(selectedSlug);
+  const ul = document.getElementById("goldens");
+  ul.innerHTML = "";
+  for (const g of goldens) {
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    const where = g.running && g.session ? ` — VNC 127.0.0.1:${g.session.vnc_port}` : "";
+    label.textContent = `${g.name} [${g.state}]${g.running ? " (running)" : ""}${where}`;
+    const actions = document.createElement("span");
+    const mk = (text, fn) => {
+      const b = document.createElement("button");
+      b.textContent = text;
+      b.onclick = fn;
+      return b;
+    };
+    if (g.state === "draft" && !g.running) {
+      actions.append(mk("Start", async () => { await goldenApi.start(selectedSlug, g.id); refreshGoldens(); }));
+      actions.append(mk("Finalize", async () => {
+        if (confirm("Confirm the image is sysprepped/generalized (run sysprep /generalize /oobe /shutdown in the guest first). Seal now?")) {
+          const r = await goldenApi.finalize(selectedSlug, g.id);
+          if (!r.ok) alert((await r.json()).detail);
+          refreshGoldens();
+        }
+      }));
+    }
+    if (g.running) actions.append(mk("Stop", async () => { await goldenApi.stop(selectedSlug, g.id); refreshGoldens(); }));
+    if (g.state === "ready") actions.append(mk("Clone", async () => {
+      const name = prompt("New golden name for the rebuild:");
+      if (name) { await goldenApi.clone(selectedSlug, g.id, name); refreshGoldens(); }
+    }));
+    actions.append(mk("Delete", async () => {
+      if (confirm(`Delete golden ${g.name}?`)) { await goldenApi.remove(selectedSlug, g.id); refreshGoldens(); }
+    }));
+    li.append(label, actions);
+    ul.append(li);
+  }
+}
+
+document.getElementById("golden-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!selectedSlug) return;
+  const body = {
+    name: document.getElementById("golden-name").value.trim(),
+    install_iso: document.getElementById("golden-iso").value.trim(),
+    disk_size_gb: Number(document.getElementById("golden-size").value) || 20,
+  };
+  if (!body.name || !body.install_iso) return;
+  const r = await goldenApi.create(selectedSlug, body);
+  if (!r.ok) alert((await r.json()).detail);
+  document.getElementById("golden-name").value = "";
+  refreshGoldens();
+});

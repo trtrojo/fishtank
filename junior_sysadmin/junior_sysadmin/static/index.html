@@ -24,6 +24,18 @@
       </section>
 
       <section class="panel">
+        <h2 id="goldens-title">Goldens</h2>
+        <p id="goldens-hint" class="muted">Select a project to manage goldens.</p>
+        <form id="golden-form" class="inline-form hidden">
+          <input id="golden-name" placeholder="Golden name" autocomplete="off" required />
+          <input id="golden-iso" placeholder="Install ISO path (host)" autocomplete="off" required />
+          <input id="golden-size" type="number" min="1" value="20" title="Disk GB" />
+          <button type="submit">Create draft</button>
+        </form>
+        <ul id="goldens" class="list"></ul>
+      </section>
+
+      <section class="panel">
         <h2 id="events-title">Events</h2>
         <ul id="events" class="list"></ul>
       </section>
