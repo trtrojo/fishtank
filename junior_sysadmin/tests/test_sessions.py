@@ -23,7 +23,7 @@ def test_start_session_writes_run_file_and_launches(tmp_path):
     assert (tmp_path / "run" / "gld_01.json").exists()
     spec = rt.launched[data["pid"]]
     assert spec.vnc_display == data["vnc_display"]
-    assert spec.qmp_path.endswith("run/gld_01.qmp")
+    assert spec.qmp_path.endswith("junior-gld_01.qmp")
 
 
 def test_reconcile_running_when_alive_and_marker_matches(tmp_path):
