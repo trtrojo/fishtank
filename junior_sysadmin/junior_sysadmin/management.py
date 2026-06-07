@@ -6,6 +6,7 @@ snapshot tree is implemented in M4b on top of this model.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from .events import Event, append_event
 from .ids import new_id
 from .index import Index
 from .manifest import Lab, read_lab, write_lab
-from .models import Hardware, ManagementVM, QemuOpts
+from .models import Hardware, ManagementVM, QemuOpts, Snapshot
 from .runtime import LaunchSpec, Runtime
 from .slug import slugify
 
@@ -210,3 +211,92 @@ def reconcile_all(workspace_root: Path, runtime: Runtime) -> None:
         lab = read_lab(root)
         for d in lab.management_vms:
             sessions.reconcile(root, d["id"], runtime)
+
+
+def _find_snapshot(m: ManagementVM, snapshot_id: str) -> Snapshot:
+    for s in m.snapshots:
+        if s.id == snapshot_id:
+            return s
+    raise MgmtNotFoundError(snapshot_id)
+
+
+def snapshot_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
+                 runtime: Runtime, *, label: str, description: str = "",
+                 now_iso: str | None = None) -> Snapshot:
+    """Freeze the current writable disk into a read-only snapshot and start a
+    fresh writable overlay on top of it. Requires the VM stopped."""
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    if sessions.is_running(root, mvm_id, runtime):
+        raise MgmtStateError("stop the management VM before taking a snapshot")
+    snap_id = new_id("snp")
+    snap_rel = f"management/{m.name}/{snap_id}.qcow2"
+    active_abs = root / m.active_disk
+    os.replace(active_abs, root / snap_rel)                 # freeze current leaf
+    backing_rel = os.path.relpath(root / snap_rel, active_abs.parent)
+    runtime.create_overlay(active_abs, Path(backing_rel))   # fresh writable leaf
+    snap = Snapshot(id=snap_id, label=label, description=description,
+                    disk=snap_rel, parent=m.current_parent, protected=False,
+                    created_at=now_iso or utcnow_iso())
+    m.snapshots.append(snap)
+    m.current_parent = snap_id
+    _save(root, lab, mvms)
+    _emit(root, slug, index, mvm_id, "mvm.snapshot",
+          f"Snapshot '{label}' of {m.name}", affected=[snap_rel], now=now_iso)
+    return snap
+
+
+def restore_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
+                runtime: Runtime, snapshot_id: str,
+                now_iso: str | None = None) -> ManagementVM:
+    """Discard the current writable overlay and re-create it over `snapshot_id`,
+    branching the tree. Requires the VM stopped."""
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    s = _find_snapshot(m, snapshot_id)
+    if sessions.is_running(root, mvm_id, runtime):
+        raise MgmtStateError("stop the management VM before restoring")
+    active_abs = root / m.active_disk
+    active_abs.unlink(missing_ok=True)
+    backing_rel = os.path.relpath(root / s.disk, active_abs.parent)
+    runtime.create_overlay(active_abs, Path(backing_rel))
+    m.current_parent = snapshot_id
+    _save(root, lab, mvms)
+    _emit(root, slug, index, mvm_id, "mvm.restore",
+          f"Restored {m.name} to snapshot '{s.label}'",
+          severity="warning", affected=[m.active_disk], now=now_iso)
+    return m
+
+
+def delete_snapshot(workspace_root: Path, slug: str, mvm_id: str, index: Index,
+                    snapshot_id: str, now_iso: str | None = None) -> None:
+    """Delete a snapshot only when nothing depends on it: no child snapshot, not
+    the current active's parent, and not protected. Those guarantee the snapshot
+    is absent from the active backing chain, so removing its file is safe."""
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    s = _find_snapshot(m, snapshot_id)
+    if s.protected:
+        raise MgmtStateError("snapshot is protected")
+    if any(o.parent == snapshot_id for o in m.snapshots) or m.current_parent == snapshot_id:
+        raise MgmtStateError("snapshot has children; delete leaves only")
+    (root / s.disk).unlink(missing_ok=True)
+    m.snapshots = [o for o in m.snapshots if o.id != snapshot_id]
+    _save(root, lab, mvms)
+    _emit(root, slug, index, mvm_id, "mvm.snapshot.delete",
+          f"Deleted snapshot '{s.label}' of {m.name}",
+          severity="warning", affected=[s.disk], now=now_iso)
+
+
+def set_snapshot_protected(workspace_root: Path, slug: str, mvm_id: str,
+                           index: Index, snapshot_id: str, protected: bool,
+                           now_iso: str | None = None) -> Snapshot:
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    s = _find_snapshot(m, snapshot_id)
+    s.protected = protected
+    _save(root, lab, mvms)
+    _emit(root, slug, index, mvm_id, "mvm.snapshot.protect",
+          f"{'Protected' if protected else 'Unprotected'} snapshot '{s.label}'",
+          now=now_iso)
+    return s
