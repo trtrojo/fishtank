@@ -152,6 +152,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
             raise HTTPException(status_code=404, detail="project not found")
         except goldens.GoldenNotFoundError:
             raise HTTPException(status_code=404, detail="golden not found")
+        console.close(gid)
         return {"stopped": True}
 
     @app.post("/api/projects/{slug}/goldens/{gid}/finalize")
@@ -192,6 +193,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
             raise HTTPException(status_code=404, detail="golden not found")
         except goldens.GoldenStateError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
+        console.close(gid)
 
     @app.get("/")
     def root() -> FileResponse:
