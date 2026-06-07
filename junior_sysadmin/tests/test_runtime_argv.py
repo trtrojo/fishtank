@@ -43,9 +43,22 @@ def test_nat_adds_user_nic():
     assert ("-nic", "none") not in _pairs(argv)
 
 
-def test_cd_iso_and_boot_order():
+def test_cd_iso_sets_medium_in_cd0():
     argv = build_qemu_argv(_spec(cd_iso="/lab/isos/winxp.iso"))
-    assert ("-drive", "file=/lab/isos/winxp.iso,media=cdrom") in _pairs(argv)
+    assert ("-drive", "if=none,id=cd0,media=cdrom,file=/lab/isos/winxp.iso,read-only=on") in _pairs(argv)
+    assert ("-device", "ide-cd,drive=cd0,id=cd0dev") in _pairs(argv)
+    assert "order=dc" not in argv                      # medium present, but boot not requested
+
+
+def test_empty_cd_drive_always_present():
+    argv = build_qemu_argv(_spec())                    # no cd_iso
+    assert ("-drive", "if=none,id=cd0,media=cdrom") in _pairs(argv)
+    assert ("-device", "ide-cd,drive=cd0,id=cd0dev") in _pairs(argv)
+    assert "order=dc" not in argv
+
+
+def test_cd_boot_requests_boot_order():
+    argv = build_qemu_argv(_spec(cd_iso="/lab/isos/winxp.iso", cd_boot=True))
     assert ("-boot", "order=dc") in _pairs(argv)
 
 

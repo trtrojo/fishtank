@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import Protocol
 
 
+CD_DRIVE_ID = "cd0"       # block-backend node id of the swappable CD
+CD_DEVICE_ID = "cd0dev"   # qdev id QMP addresses for medium changes
+
+
 @dataclass
 class LaunchSpec:
     name: str                       # ownership marker, e.g. "junior:gld_01"
@@ -29,6 +33,7 @@ class LaunchSpec:
     ram_mb: int = 512
     cpu: int = 1
     cd_iso: str | None = None       # absolute path or None
+    cd_boot: bool = False           # add -boot order=dc (installers boot the CD)
     nat: bool = False               # build-time user-mode NIC (internet)
     accel: str | None = None        # "kvm"|"tcg"; None -> QemuRuntime auto-selects
     extra_args: list = field(default_factory=list)
@@ -49,8 +54,13 @@ def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -
             # expose the host CPU under hardware virt for full speed + feature set
             argv += ["-cpu", "host"]
     argv += ["-drive", f"file={spec.disk},if={spec.disk_bus},format=qcow2"]
+    cd_drive = f"if=none,id={CD_DRIVE_ID},media=cdrom"
     if spec.cd_iso:
-        argv += ["-drive", f"file={spec.cd_iso},media=cdrom", "-boot", "order=dc"]
+        cd_drive += f",file={spec.cd_iso},read-only=on"
+    argv += ["-drive", cd_drive,
+             "-device", f"ide-cd,drive={CD_DRIVE_ID},id={CD_DEVICE_ID}"]
+    if spec.cd_boot:
+        argv += ["-boot", "order=dc"]
     nics: list[tuple[str, str]] = []   # (netdev, device)
     if spec.inner_mcast:
         if spec.inner_port is None:

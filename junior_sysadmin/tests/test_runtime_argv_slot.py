@@ -37,9 +37,10 @@ def test_slot_does_not_boot_from_cd():
     assert "order=dc" not in argv
 
 
-def test_golden_builder_cd_iso_unchanged():
-    argv = build_qemu_argv(_spec(cd_iso="/lab/isos/winxp.iso"))
-    assert ("-drive", "file=/lab/isos/winxp.iso,media=cdrom") in _pairs(argv)
+def test_builder_cd_iso_new_format_with_boot():
+    argv = build_qemu_argv(_spec(cd_iso="/lab/isos/winxp.iso", cd_boot=True))
+    assert ("-drive", "if=none,id=cd0,media=cdrom,file=/lab/isos/winxp.iso,read-only=on") in _pairs(argv)
+    assert ("-device", "ide-cd,drive=cd0,id=cd0dev") in _pairs(argv)
     assert ("-boot", "order=dc") in _pairs(argv)
 
 
