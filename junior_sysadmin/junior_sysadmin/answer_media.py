@@ -226,3 +226,24 @@ def read_iso_file(image: bytes, joliet_path: str) -> bytes:
     finally:
         iso.close()
     return out.getvalue()
+
+
+# ── dispatch ────────────────────────────────────────────────────────
+_MEDIA_FILENAMES = {"floppy": "answer.img", "iso": "answer.iso"}
+
+
+def media_filename(mount_format: str) -> str:
+    try:
+        return _MEDIA_FILENAMES[mount_format]
+    except KeyError:
+        raise AnswerMediaError(f"unknown mount_format {mount_format!r}")
+
+
+def build_media(files: list[dict], mount_format: str, variables: dict) -> bytes:
+    """Render {{vars}} into each file, then build the chosen image format."""
+    rendered = render_files(files, variables)
+    if mount_format == "floppy":
+        return build_floppy(rendered)
+    if mount_format == "iso":
+        return build_iso(rendered)
+    raise AnswerMediaError(f"unknown mount_format {mount_format!r}")
