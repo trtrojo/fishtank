@@ -8,12 +8,14 @@ run file). Loopback, no auth (v1); free-for-all input.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import threading
 import time
 from pathlib import Path
 from typing import Callable
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
@@ -190,5 +192,48 @@ def make_console_router(config: Config, runtime: Runtime,
         client = _resolve_client(config, runtime, console, slug, gid)
         send_click(client, body.x, body.y, body.button)
         return {"status": "ok"}
+
+    @router.websocket(base + "/ws")
+    async def console_ws(websocket: WebSocket, slug: str, gid: str):
+        root = config.workspace_root / "projects" / slug
+        if not sessions.is_running(root, gid, runtime):
+            await websocket.close(code=4409, reason="builder not running")
+            return
+        session = sessions.read_session(root, gid)
+        if session is None:
+            await websocket.close(code=4409, reason="builder not running")
+            return
+        client = console.get_or_connect(gid, "127.0.0.1", session["vnc_port"])
+        await websocket.accept()
+
+        async def push():
+            last_ver, last_status = -1, None
+            try:
+                while client.alive:
+                    if client.status != last_status:
+                        await websocket.send_text(
+                            json.dumps({"type": "status", "status": client.status}))
+                        last_status = client.status
+                    if client.connected and client.version != last_ver:
+                        jpeg, _ = client.get_jpeg(75)
+                        await websocket.send_bytes(jpeg)
+                        last_ver = client.version
+                    await asyncio.sleep(0.05)
+            except Exception:
+                pass
+
+        task = asyncio.create_task(push())
+        try:
+            while True:
+                data = await websocket.receive_json()
+                t = data.get("type")
+                if t == "key":
+                    client.send_key(data["keysym"], data.get("down", True))
+                elif t == "mouse":
+                    client.send_pointer(data["x"], data["y"], data.get("buttons", 0))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            task.cancel()
 
     return router
