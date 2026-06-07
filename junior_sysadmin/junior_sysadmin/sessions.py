@@ -64,11 +64,15 @@ def _port_free(port: int, host: str = "127.0.0.1") -> bool:
             return False
 
 
-def allocate_vnc_display(start: int = 1, count: int = 64) -> int:
-    """Return a VNC display N whose TCP port 5900+N is free on loopback."""
+def allocate_vnc_display(used=(), start: int = 1, count: int = 64) -> int:
+    """Return a VNC display N whose TCP port 5900+N is free on loopback and not
+    already claimed by another session in `used`."""
+    used = set(used)
     # Bind-test then release: a small TOCTOU window exists before QEMU binds the
-    # port, acceptable for a loopback single-operator tool.
+    # port, so we also exclude displays already recorded in sibling run files.
     for display in range(start, start + count):
+        if display in used:
+            continue
         if _port_free(5900 + display):
             return display
     raise RuntimeError("no free VNC display in range")
@@ -77,7 +81,13 @@ def allocate_vnc_display(start: int = 1, count: int = 64) -> int:
 def start_session(lab_root: Path, vm_id: str, spec: LaunchSpec,
                   runtime: Runtime) -> dict:
     run_dir(lab_root).mkdir(parents=True, exist_ok=True)
-    display = allocate_vnc_display()
+    used = set()
+    for f in run_dir(lab_root).glob("*.json"):
+        try:
+            used.add(json.loads(f.read_text(encoding="utf-8"))["vnc_display"])
+        except (json.JSONDecodeError, OSError, KeyError):
+            pass
+    display = allocate_vnc_display(used=used)
     spec = dataclasses.replace(
         spec, vnc_display=display,
         qmp_path=str(qmp_path(lab_root, vm_id).resolve()),
