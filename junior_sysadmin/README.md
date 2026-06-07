@@ -58,21 +58,29 @@ Then open **http://127.0.0.1:8765** and create a project.
 
 All configuration is host-specific and is never written into a lab, keeping labs portable.
 
-### Frontend (development)
+### Frontend (the "Mission Control" UI)
 
 The UI is a React + TypeScript app (Vite) in `web/`. Its production build is committed to
-`junior_sysadmin/static/`, so running the Python app needs **no Node toolchain**.
+`junior_sysadmin/static/`, so **starting the app needs no Node toolchain** — only rebuilding
+the UI does. Node 18+ and `pnpm` are required for building/developing.
 
-To work on the UI:
+**Start the app** — serves the committed UI build:
+
+    python -m junior_sysadmin          # -> http://127.0.0.1:8765
+
+**Build the UI** — regenerate the committed bundle after changing anything under `web/`, then
+commit the result:
 
     cd web
-    pnpm install
-    pnpm run dev        # Vite dev server on http://127.0.0.1:5173, proxies /api to :8765
+    pnpm install                       # first time only
+    pnpm run build                     # type-checks, then outputs to ../junior_sysadmin/static
 
-Run the backend separately (`python -m junior_sysadmin`). To ship UI changes, rebuild the
-committed bundle and commit it:
+**Develop the UI** — Vite dev server with hot reload, proxying the API to the running backend:
 
-    cd web && pnpm run build   # outputs to ../junior_sysadmin/static
+    cd web
+    pnpm run dev                       # -> http://127.0.0.1:5173 (proxies /api to :8765)
+
+Run `python -m junior_sysadmin` in a second terminal while developing. Tests: `cd web && pnpm test`.
 
 ---
 
