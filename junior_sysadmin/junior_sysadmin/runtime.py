@@ -32,6 +32,11 @@ class LaunchSpec:
     nat: bool = False               # build-time user-mode NIC (internet)
     accel: str | None = None        # e.g. "tcg"; None lets QEMU choose
     extra_args: list = field(default_factory=list)
+    mac: str | None = None             # NIC MAC (slots)
+    inner_mcast: str | None = None     # project inner segment mcast group
+    inner_port: int | None = None      # project inner segment port
+    floppy: str | None = None          # answer-media floppy image (absolute)
+    cds: list = field(default_factory=list)  # [{file, id}] cdrom devices
 
 
 def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -> list[str]:
@@ -42,11 +47,23 @@ def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -
     argv += ["-drive", f"file={spec.disk},if={spec.disk_bus},format=qcow2"]
     if spec.cd_iso:
         argv += ["-drive", f"file={spec.cd_iso},media=cdrom", "-boot", "order=dc"]
-    if spec.nat:
+    if spec.inner_mcast:
+        if spec.inner_port is None:
+            raise ValueError("inner_port is required when inner_mcast is set")
+        argv += ["-netdev", f"socket,id=n0,mcast={spec.inner_mcast}:{spec.inner_port}"]
+        dev = f"{spec.nic_model},netdev=n0"
+        if spec.mac:
+            dev += f",mac={spec.mac}"
+        argv += ["-device", dev]
+    elif spec.nat:
         argv += ["-netdev", "user,id=net0",
                  "-device", f"{spec.nic_model},netdev=net0"]
     else:
         argv += ["-nic", "none"]
+    if spec.floppy:
+        argv += ["-drive", f"file={spec.floppy},if=floppy,format=raw"]
+    for cd in spec.cds:
+        argv += ["-drive", f"file={cd['file']},media=cdrom,id={cd['id']}"]
     argv += ["-vga", "std",
              "-vnc", f"127.0.0.1:{spec.vnc_display}",
              "-qmp", f"unix:{spec.qmp_path},server,nowait"]
