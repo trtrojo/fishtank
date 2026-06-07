@@ -5,6 +5,7 @@ import { Btn, StatusBadge, Tag, Field, inputStyle, statusMeta } from "../ui/comp
 import { SvgIcon } from "../ui/icons";
 import { RowCard, Thumb, CreateBar, EditBar, Empty, PageHeader } from "./common";
 import { SnapshotTree } from "./SnapshotTree";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 function MvmRow({ mv, L, t }: { mv: any; L: LabStore; t: Tokens }) {
   const m = statusMeta(mv, "mgmt", t);
@@ -13,9 +14,13 @@ function MvmRow({ mv, L, t }: { mv: any; L: LabStore; t: Tokens }) {
   const [ram, setRam] = useState(mv.hardware.ram_mb);
   const [cpu, setCpu] = useState(mv.hardware.cpu);
   const [cd, setCd] = useState(mv.cd || "");
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
   const save = () => { L.mvmEdit(mv.id, { nat, ram, cpu, cd }); setEditing(false); };
   return (
     <RowCard t={t} accent={m.c}>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
       <div style={{ display: "flex", alignItems: "flex-start", gap: 14 }}>
         <Thumb t={t} slug={L.activeSlug} vmKind="mgmt" id={mv.id} running={mv.running} transition={mv.transition} />
         <div style={{ minWidth: 0, flex: 1 }}>
@@ -41,7 +46,7 @@ function MvmRow({ mv, L, t }: { mv: any; L: LabStore; t: Tokens }) {
                 <Btn t={t} size="sm" variant="primary" icon="play" onClick={() => L.mvmStart(mv.id)}>Start</Btn>
                 <Btn t={t} size="sm" icon="camera" onClick={() => L.snapCreate(mv.id, "snap-" + (mv.snapshots.length + 1))}>Snapshot</Btn>
                 <Btn t={t} size="sm" variant="subtle" onClick={() => setEditing((v) => !v)}>Edit</Btn>
-                <Btn t={t} size="sm" variant="subtle" icon="trash" onClick={() => L.mvmDelete(mv.id)} />
+                <Btn t={t} size="sm" variant="subtle" icon="trash" onClick={() => setConfirm({ title: `Delete VM "${mv.name}"?`, run: () => L.mvmDelete(mv.id) })} />
               </>
             )}
         </div>

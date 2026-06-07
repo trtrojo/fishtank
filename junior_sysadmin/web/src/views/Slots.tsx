@@ -3,15 +3,20 @@ import type { LabStore } from "../store/useLab";
 import { type Tokens, MONO } from "../ui/tokens";
 import { Btn, StatusBadge, Tag, Field, inputStyle, statusMeta } from "../ui/components";
 import { RowCard, Thumb, CreateBar, EditBar, Empty, PageHeader } from "./common";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 function SlotRow({ s, L, t }: { s: any; L: LabStore; t: Tokens }) {
   const m = statusMeta(s, "slot", t);
   const [editing, setEditing] = useState(false);
   const [host, setHost] = useState(s.host);
   const [role, setRole] = useState(s.role || "");
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
   const save = () => { L.slotEdit(s.id, { hostname: host, role }); setEditing(false); };
   return (
     <RowCard t={t} accent={m.c}>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
         <Thumb t={t} slug={L.activeSlug} vmKind="slot" id={s.id} running={s.running} transition={s.transition} />
         <div style={{ minWidth: 0, flex: 1 }}>
@@ -31,20 +36,20 @@ function SlotRow({ s, L, t }: { s: any; L: LabStore; t: Tokens }) {
           {s.state === "empty" && (
             <>
               <Btn t={t} size="sm" variant="primary" icon="plus" onClick={() => L.slotDeploy(s.id)}>Deploy overlay</Btn>
-              <Btn t={t} size="sm" variant="subtle" icon="trash" onClick={() => L.slotDelete(s.id)} />
+              <Btn t={t} size="sm" variant="subtle" icon="trash" onClick={() => setConfirm({ title: `Delete slot "${s.name}"?`, run: () => L.slotDelete(s.id) })} />
             </>
           )}
           {s.state === "deployed" && !s.running && (
             <>
               <Btn t={t} size="sm" variant="primary" icon="play" onClick={() => L.slotStart(s.id)}>Start</Btn>
-              <Btn t={t} size="sm" icon="restore" onClick={() => L.slotReset(s.id)}>Reset</Btn>
+              <Btn t={t} size="sm" icon="restore" onClick={() => setConfirm({ title: `Reset slot "${s.name}"?`, run: () => L.slotReset(s.id) })}>Reset</Btn>
               <Btn t={t} size="sm" onClick={() => L.slotUndeploy(s.id)}>Undeploy</Btn>
             </>
           )}
           {s.running && (
             <>
               <Btn t={t} size="sm" variant="primary" icon="term" onClick={() => L.openConsole("slot:" + s.id)}>Console</Btn>
-              <Btn t={t} size="sm" icon="restore" onClick={() => L.slotReset(s.id)}>Reset</Btn>
+              <Btn t={t} size="sm" icon="restore" onClick={() => setConfirm({ title: `Reset slot "${s.name}"?`, run: () => L.slotReset(s.id) })}>Reset</Btn>
               <Btn t={t} size="sm" onClick={() => L.slotStop(s.id)}>Stop</Btn>
             </>
           )}

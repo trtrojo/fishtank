@@ -3,13 +3,18 @@ import type { LabStore } from "../store/useLab";
 import { type Tokens, MONO } from "../ui/tokens";
 import { Btn, StatusBadge, Tag, Field, inputStyle, statusMeta } from "../ui/components";
 import { RowCard, Thumb, LifecycleRail, CreateBar, Empty, PageHeader } from "./common";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 export function GoldensView({ L, t }: { L: LabStore; t: Tokens }) {
   const [name, setName] = useState("");
   const [iso, setIso] = useState("");
   const [size, setSize] = useState(20);
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
   return (
     <div style={{ flex: 1, padding: "16px 22px", overflow: "auto" }}>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
       <PageHeader t={t} title="Goldens" sub="Immutable master images — build from an ISO, then seal read-only" />
       <CreateBar t={t} onSubmit={() => { if (name && iso) { L.goldenCreate({ name, iso, size }); setName(""); setIso(""); } }}>
         <Field t={t} label="Golden name" w={180}><input style={inputStyle(t)} value={name} onChange={(e) => setName(e.target.value)} placeholder="win10-22h2" /></Field>
@@ -50,7 +55,7 @@ export function GoldensView({ L, t }: { L: LabStore; t: Tokens }) {
                     </>
                   )}
                   {g.state === "ready" && <Btn t={t} size="sm" icon="clone" onClick={() => L.goldenClone(g.id, g.name + "-r2")}>Clone</Btn>}
-                  <Btn t={t} size="sm" variant="subtle" icon="trash" onClick={() => L.goldenDelete(g.id)} />
+                  <Btn t={t} size="sm" variant="subtle" icon="trash" onClick={() => setConfirm({ title: `Delete golden "${g.name}"?`, run: () => L.goldenDelete(g.id) })} />
                 </div>
               </div>
             </RowCard>

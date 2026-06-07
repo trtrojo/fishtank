@@ -1,10 +1,13 @@
+import { useState } from "react";
 import type { LabStore } from "../store/useLab";
 import { type Tokens, MONO } from "../ui/tokens";
 import { Btn, StatusBadge, statusMeta } from "../ui/components";
 import { VncConsole } from "../console/VncConsole";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import type { ViewKind } from "../api/types";
 
 export function ConsoleView({ L, t }: { L: LabStore; t: Tokens }) {
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
   const vm = L.consoleUid ? L.findVm(L.consoleUid) : null;
 
   if (!vm) {
@@ -22,6 +25,9 @@ export function ConsoleView({ L, t }: { L: LabStore; t: Tokens }) {
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 16px", height: 48, borderBottom: `1px solid ${t.line}`, flexShrink: 0 }}>
         <span style={{ fontFamily: MONO, fontSize: 11.5, color: t.txt3 }}>{L.activeSlug} /</span>
@@ -69,7 +75,7 @@ export function ConsoleView({ L, t }: { L: LabStore; t: Tokens }) {
         <Btn t={t} size="sm" onClick={() => L.power("resume", L.consoleUid!)}>Resume</Btn>
         <Btn t={t} size="sm" onClick={() => L.power("cad", L.consoleUid!)}>Ctrl+Alt+Del</Btn>
         <div style={{ flex: 1 }} />
-        <Btn t={t} size="sm" variant="danger" onClick={() => L.power("off", L.consoleUid!)}>Force off</Btn>
+        <Btn t={t} size="sm" variant="danger" onClick={() => setConfirm({ title: `Force off ${vm?.name ?? "VM"}?`, run: () => L.power("off", L.consoleUid!) })}>Force off</Btn>
       </div>
     </div>
   );

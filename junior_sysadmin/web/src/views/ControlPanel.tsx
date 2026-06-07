@@ -6,6 +6,7 @@ import { SvgIcon } from "../ui/icons";
 import { PageHeader } from "./common";
 import { VmCard, uidOf } from "./VmCard";
 import { Inspector, EmptyInspector } from "./Inspector";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import type { Mgmt } from "../api/types";
 
 export function mgmtSub(v: Mgmt): string {
@@ -24,6 +25,7 @@ export function allVmsOf(lab: LabStore["lab"]): any[] {
 
 export default function ControlPanelView({ L, t }: { L: LabStore; t: Tokens }) {
   const [filter, setFilter] = useState("all");
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
   const all = allVmsOf(L.lab);
   const vms = all.filter((v) => filter === "all" || v.kind === (filter === "mgmt" ? "mgmt" : filter.replace(/s$/, "")));
   const sel = L.selected;
@@ -31,6 +33,9 @@ export default function ControlPanelView({ L, t }: { L: LabStore; t: Tokens }) {
 
   return (
     <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
       <section style={{ flex: 1, padding: "16px 18px", overflow: "auto", minWidth: 0 }}>
         <PageHeader t={t} title="Control panel" sub="Every VM across goldens, slots & management"
           right={<Segmented t={t} value={filter} onChange={setFilter} options={[{ value: "all", label: "All" }, { value: "goldens", label: "Goldens" }, { value: "slots", label: "Slots" }, { value: "mgmt", label: "Mgmt" }]} />} />
@@ -46,7 +51,7 @@ export default function ControlPanelView({ L, t }: { L: LabStore; t: Tokens }) {
             <Btn t={t} size="sm" onClick={() => L.power("cad", sel)}>Ctrl+Alt+Del</Btn>
             <Btn t={t} size="sm" variant="subtle" onClick={L.clearSelect}>Clear</Btn>
             <div style={{ flex: 1 }}></div>
-            <Btn t={t} size="sm" variant="danger" onClick={() => L.power("off", sel)}>Force off</Btn>
+            <Btn t={t} size="sm" variant="danger" onClick={() => setConfirm({ title: `Force off ${sel.length} VM(s)?`, run: () => L.power("off", sel) })}>Force off</Btn>
           </div>
         )}
 

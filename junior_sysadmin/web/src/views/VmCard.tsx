@@ -1,9 +1,10 @@
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import type { LabStore } from "../store/useLab";
 import { type Tokens, MONO } from "../ui/tokens";
 import { IconBtn, StatusBadge, Tag, Spinner, statusMeta } from "../ui/components";
 import { SvgIcon } from "../ui/icons";
 import { Screenshot } from "./common";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 export function uidOf(vm: any): string { return `${vm.kind}:${vm.id}`; }
 
@@ -18,9 +19,13 @@ export function VmCard({ vm, L, t }: { vm: any; L: LabStore; t: Tokens }) {
   const m = statusMeta(vm, vm.kind, t);
   const selected = L.selected.includes(uid);
   const inspected = L.inspectUid === uid;
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
   return (
     <div onClick={() => L.setInspect(uid)} style={{ background: t.panel, border: `1px solid ${inspected ? t.accent : t.lineSoft}`, borderRadius: 8, overflow: "hidden", display: "flex", flexDirection: "column", boxShadow: t.shadow, cursor: "pointer",
       outline: selected ? `1.5px solid ${t.accent}` : "none", outlineOffset: -1 }}>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px" }}>
         <span onClick={(e) => { e.stopPropagation(); L.toggleSelect(uid); }} style={{ width: 15, height: 15, borderRadius: 4, border: `1.5px solid ${selected ? t.accent : t.line}`, background: selected ? t.accent : "transparent", display: "grid", placeItems: "center", flex: "0 0 auto" }}>
           {selected && <SvgIcon name="check" size={10} color="#fff" sw={2.2} />}
@@ -43,7 +48,7 @@ export function VmCard({ vm, L, t }: { vm: any; L: LabStore; t: Tokens }) {
             <Fragment>
               <IconBtn t={t} icon="term" title="Console" onClick={() => L.openConsole(uid)} />
               <IconBtn t={t} icon="reboot" title="Reboot" onClick={() => L.power("reboot", uid)} />
-              <IconBtn t={t} icon="power" color={t.red} title="Force off" onClick={() => L.power("off", uid)} />
+              <IconBtn t={t} icon="power" color={t.red} title="Force off" onClick={() => setConfirm({ title: `Force off ${vm.name}?`, run: () => L.power("off", uid) })} />
             </Fragment>
           ) : (
             (vm.kind === "slot" && vm.state === "empty")
