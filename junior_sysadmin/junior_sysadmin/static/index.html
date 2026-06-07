@@ -47,6 +47,19 @@
         <ul id="slots" class="list"></ul>
       </section>
 
+      <section class="panel">
+        <h2 id="mvm-title">Management VMs</h2>
+        <p id="mvm-hint" class="muted">Select a project to manage VMs.</p>
+        <form id="mvm-form" class="inline-form hidden">
+          <input id="mvm-name" placeholder="Name (dc01)" autocomplete="off" required />
+          <input id="mvm-iso" placeholder="Install ISO path (host, optional)" autocomplete="off" />
+          <input id="mvm-size" type="number" min="1" value="20" title="Disk GB" />
+          <label><input id="mvm-nat" type="checkbox" /> Internet (NAT)</label>
+          <button type="submit">Create VM</button>
+        </form>
+        <ul id="mvms" class="list"></ul>
+      </section>
+
       <section class="panel" id="panel-section">
         <h2 id="panel-title">Control Panel</h2>
         <p id="panel-hint" class="muted">Select a project to view its VMs.</p>

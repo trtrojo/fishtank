@@ -202,3 +202,62 @@ class Slot:
             launch_config=LaunchConfig.from_dict(d["launch_config"]),
             deploy=Deploy.from_dict(d["deploy"]) if d.get("deploy") else None,
         )
+
+
+@dataclass
+class Snapshot:
+    id: str
+    label: str
+    description: str
+    disk: str                         # lab-relative qcow2 path
+    parent: str | None                # parent snapshot id, or None (base)
+    protected: bool = False
+    created_at: str = ""
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "label": self.label,
+                "description": self.description, "disk": self.disk,
+                "parent": self.parent, "protected": self.protected,
+                "created_at": self.created_at}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Snapshot":
+        return cls(id=d["id"], label=d["label"], description=d.get("description", ""),
+                   disk=d["disk"], parent=d.get("parent"),
+                   protected=d.get("protected", False),
+                   created_at=d.get("created_at", ""))
+
+
+@dataclass
+class ManagementVM:
+    id: str
+    name: str
+    active_disk: str                  # lab-relative qcow2 (persistent, overlay leaf)
+    current_parent: str | None        # snapshot id the active overlays, or None
+    hardware: Hardware
+    qemu: QemuOpts
+    inner_nic_mac: str
+    external_nic: dict | None = None  # None | {"mode": "user"} (NAT)
+    cd: str | None = None             # lab-relative install/tools ISO, or None
+    snapshots: list = field(default_factory=list)   # list[Snapshot]
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "name": self.name, "active_disk": self.active_disk,
+            "current_parent": self.current_parent,
+            "hardware": self.hardware.to_dict(), "qemu": self.qemu.to_dict(),
+            "inner_nic_mac": self.inner_nic_mac, "external_nic": self.external_nic,
+            "cd": self.cd, "snapshots": [s.to_dict() for s in self.snapshots],
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ManagementVM":
+        return cls(
+            id=d["id"], name=d["name"], active_disk=d["active_disk"],
+            current_parent=d.get("current_parent"),
+            hardware=Hardware.from_dict(d["hardware"]),
+            qemu=QemuOpts.from_dict(d["qemu"]),
+            inner_nic_mac=d["inner_nic_mac"], external_nic=d.get("external_nic"),
+            cd=d.get("cd"),
+            snapshots=[Snapshot.from_dict(s) for s in d.get("snapshots", [])],
+        )
