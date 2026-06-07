@@ -35,6 +35,18 @@
         <ul id="goldens" class="list"></ul>
       </section>
 
+      <section class="panel">
+        <h2 id="slots-title">Slots</h2>
+        <p id="slots-hint" class="muted">Select a project to manage slots.</p>
+        <form id="slot-form" class="inline-form hidden">
+          <input id="slot-name" placeholder="Slot name" autocomplete="off" required />
+          <input id="slot-hostname" placeholder="Hostname" autocomplete="off" required />
+          <select id="slot-golden"></select>
+          <button type="submit">Create slot</button>
+        </form>
+        <ul id="slots" class="list"></ul>
+      </section>
+
       <section class="panel hidden" id="console-panel">
         <h2 id="console-title">Console</h2>
         <button id="console-close" type="button">Close console</button>

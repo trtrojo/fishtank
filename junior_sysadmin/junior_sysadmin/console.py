@@ -123,131 +123,139 @@ def _resolve_client(config: Config, runtime: Runtime, console: "ConsoleManager",
     return console.get_or_connect(gid, "127.0.0.1", session["vnc_port"])
 
 
+def _golden_name(config: Config, runtime: Runtime, slug: str, vm_id: str) -> str:
+    return goldens.golden_status(config.workspace_root, slug, vm_id, runtime)["name"]
+
+
+def _slot_name(config: Config, runtime: Runtime, slug: str, vm_id: str) -> str:
+    from . import slots
+    return slots.slot_status(config.workspace_root, slug, vm_id, runtime)["name"]
+
+
 def make_console_router(config: Config, runtime: Runtime,
                         console: "ConsoleManager") -> APIRouter:
     router = APIRouter()
-    base = "/api/projects/{slug}/goldens/{gid}/console"
 
-    @router.get(base)
-    def console_meta(slug: str, gid: str) -> dict:
-        client = _resolve_client(config, runtime, console, slug, gid)
-        st = goldens.golden_status(config.workspace_root, slug, gid, runtime)
-        return {"id": gid, "name": st["name"],
-                "width": client.width or 1024, "height": client.height or 768,
-                "status": client.status}
+    def _register(kind: str, name_fn) -> None:
+        base = "/api/projects/{slug}/" + kind + "/{vm_id}/console"
 
-    @router.get(base + "/screenshot")
-    def console_screenshot(slug: str, gid: str,
-                           quality: int = Query(75, ge=1, le=100),
-                           format: str = Query("jpeg")) -> Response:
-        client = _resolve_client(config, runtime, console, slug, gid)
-        if format == "png":
-            data, _ = client.get_png()
-            return Response(data, media_type="image/png")
-        data, _ = client.get_jpeg(quality)
-        return Response(data, media_type="image/jpeg")
+        @router.get(base)
+        def console_meta(slug: str, vm_id: str) -> dict:
+            client = _resolve_client(config, runtime, console, slug, vm_id)
+            return {"id": vm_id, "name": name_fn(config, runtime, slug, vm_id),
+                    "width": client.width or 1024, "height": client.height or 768,
+                    "status": client.status}
 
-    @router.get(base + "/video")
-    def console_video(slug: str, gid: str,
-                      quality: int = Query(75, ge=1, le=100),
-                      fps: int = Query(15, ge=1, le=60)) -> StreamingResponse:
-        client = _resolve_client(config, runtime, console, slug, gid)
-        root = config.workspace_root / "projects" / slug
+        @router.get(base + "/screenshot")
+        def console_screenshot(slug: str, vm_id: str,
+                               quality: int = Query(75, ge=1, le=100),
+                               format: str = Query("jpeg")) -> Response:
+            client = _resolve_client(config, runtime, console, slug, vm_id)
+            if format == "png":
+                data, _ = client.get_png()
+                return Response(data, media_type="image/png")
+            data, _ = client.get_jpeg(quality)
+            return Response(data, media_type="image/jpeg")
 
-        def gen():
-            last = -1
-            ticks = 0
-            interval = 1.0 / fps
-            while client.alive:
-                ticks += 1
-                if ticks % max(1, fps) == 0 and not sessions.is_running(root, gid, runtime):
-                    console.close(gid)
-                    break
-                if client.connected and client.version != last:
-                    jpeg, _ = client.get_jpeg(quality)
-                    last = client.version
-                    yield (b"--frame\r\nContent-Type: image/jpeg\r\n"
-                           b"Content-Length: " + str(len(jpeg)).encode()
-                           + b"\r\n\r\n" + jpeg + b"\r\n")
-                time.sleep(interval)
+        @router.get(base + "/video")
+        def console_video(slug: str, vm_id: str,
+                          quality: int = Query(75, ge=1, le=100),
+                          fps: int = Query(15, ge=1, le=60)) -> StreamingResponse:
+            client = _resolve_client(config, runtime, console, slug, vm_id)
+            root = config.workspace_root / "projects" / slug
 
-        return StreamingResponse(
-            gen(), media_type="multipart/x-mixed-replace; boundary=frame")
-
-    @router.post(base + "/input/key")
-    def console_key(slug: str, gid: str, body: KeyInput) -> dict:
-        client = _resolve_client(config, runtime, console, slug, gid)
-        client.send_key(body.keysym, body.down)
-        return {"status": "ok"}
-
-    @router.post(base + "/input/mouse")
-    def console_mouse(slug: str, gid: str, body: MouseInput) -> dict:
-        client = _resolve_client(config, runtime, console, slug, gid)
-        client.send_pointer(body.x, body.y, body.buttons)
-        return {"status": "ok"}
-
-    @router.post(base + "/input/type")
-    def console_type(slug: str, gid: str, body: TypeInput) -> dict:
-        client = _resolve_client(config, runtime, console, slug, gid)
-        type_string(client, body.text)
-        return {"status": "ok", "chars": len(body.text)}
-
-    @router.post(base + "/input/click")
-    def console_click(slug: str, gid: str, body: ClickInput) -> dict:
-        client = _resolve_client(config, runtime, console, slug, gid)
-        send_click(client, body.x, body.y, body.button)
-        return {"status": "ok"}
-
-    @router.websocket(base + "/ws")
-    async def console_ws(websocket: WebSocket, slug: str, gid: str):
-        root = config.workspace_root / "projects" / slug
-        if not sessions.is_running(root, gid, runtime):
-            await websocket.close(code=4409, reason="builder not running")
-            return
-        session = sessions.read_session(root, gid)
-        if session is None:
-            await websocket.close(code=4409, reason="builder not running")
-            return
-        client = console.get_or_connect(gid, "127.0.0.1", session["vnc_port"])
-        await websocket.accept()
-
-        async def push():
-            last_ver, last_status = -1, None
-            ticks = 0
-            try:
+            def gen():
+                last = -1
+                ticks = 0
+                interval = 1.0 / fps
                 while client.alive:
-                    # The retry-enabled upstream stays "alive" (reconnecting)
-                    # forever if the VM dies on its own, so periodically (~1s)
-                    # confirm the VM is still running and reap the shared
-                    # upstream when it's gone.
                     ticks += 1
-                    if ticks % 20 == 0 and not sessions.is_running(root, gid, runtime):
-                        console.close(gid)
+                    if ticks % max(1, fps) == 0 and not sessions.is_running(root, vm_id, runtime):
+                        console.close(vm_id)
                         break
-                    if client.status != last_status:
-                        await websocket.send_text(
-                            json.dumps({"type": "status", "status": client.status}))
-                        last_status = client.status
-                    if client.connected and client.version != last_ver:
-                        jpeg, _ = client.get_jpeg(75)
-                        await websocket.send_bytes(jpeg)
-                        last_ver = client.version
-                    await asyncio.sleep(0.05)
-            except Exception:
+                    if client.connected and client.version != last:
+                        jpeg, _ = client.get_jpeg(quality)
+                        last = client.version
+                        yield (b"--frame\r\nContent-Type: image/jpeg\r\n"
+                               b"Content-Length: " + str(len(jpeg)).encode()
+                               + b"\r\n\r\n" + jpeg + b"\r\n")
+                    time.sleep(interval)
+
+            return StreamingResponse(
+                gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+        @router.post(base + "/input/key")
+        def console_key(slug: str, vm_id: str, body: KeyInput) -> dict:
+            client = _resolve_client(config, runtime, console, slug, vm_id)
+            client.send_key(body.keysym, body.down)
+            return {"status": "ok"}
+
+        @router.post(base + "/input/mouse")
+        def console_mouse(slug: str, vm_id: str, body: MouseInput) -> dict:
+            client = _resolve_client(config, runtime, console, slug, vm_id)
+            client.send_pointer(body.x, body.y, body.buttons)
+            return {"status": "ok"}
+
+        @router.post(base + "/input/type")
+        def console_type(slug: str, vm_id: str, body: TypeInput) -> dict:
+            client = _resolve_client(config, runtime, console, slug, vm_id)
+            type_string(client, body.text)
+            return {"status": "ok", "chars": len(body.text)}
+
+        @router.post(base + "/input/click")
+        def console_click(slug: str, vm_id: str, body: ClickInput) -> dict:
+            client = _resolve_client(config, runtime, console, slug, vm_id)
+            send_click(client, body.x, body.y, body.button)
+            return {"status": "ok"}
+
+        @router.websocket(base + "/ws")
+        async def console_ws(websocket: WebSocket, slug: str, vm_id: str):
+            root = config.workspace_root / "projects" / slug
+            if not sessions.is_running(root, vm_id, runtime):
+                await websocket.close(code=4409, reason="vm not running")
+                return
+            session = sessions.read_session(root, vm_id)
+            if session is None:
+                await websocket.close(code=4409, reason="vm not running")
+                return
+            client = console.get_or_connect(vm_id, "127.0.0.1", session["vnc_port"])
+            await websocket.accept()
+
+            async def push():
+                last_ver, last_status = -1, None
+                ticks = 0
+                try:
+                    while client.alive:
+                        ticks += 1
+                        if ticks % 20 == 0 and not sessions.is_running(root, vm_id, runtime):
+                            console.close(vm_id)
+                            break
+                        if client.status != last_status:
+                            await websocket.send_text(
+                                json.dumps({"type": "status", "status": client.status}))
+                            last_status = client.status
+                        if client.connected and client.version != last_ver:
+                            jpeg, _ = client.get_jpeg(75)
+                            await websocket.send_bytes(jpeg)
+                            last_ver = client.version
+                        await asyncio.sleep(0.05)
+                except Exception:
+                    pass
+
+            task = asyncio.create_task(push())
+            try:
+                while True:
+                    data = await websocket.receive_json()
+                    t = data.get("type")
+                    if t == "key":
+                        client.send_key(data["keysym"], data.get("down", True))
+                    elif t == "mouse":
+                        client.send_pointer(data["x"], data["y"], data.get("buttons", 0))
+            except WebSocketDisconnect:
                 pass
+            finally:
+                task.cancel()
 
-        task = asyncio.create_task(push())
-        try:
-            while True:
-                data = await websocket.receive_json()
-                t = data.get("type")
-                if t == "key":
-                    client.send_key(data["keysym"], data.get("down", True))
-                elif t == "mouse":
-                    client.send_pointer(data["x"], data["y"], data.get("buttons", 0))
-        except WebSocketDisconnect:
-            pass
-        finally:
-            task.cancel()
-
+    _register("goldens", _golden_name)
+    _register("slots", _slot_name)
     return router
