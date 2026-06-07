@@ -96,6 +96,18 @@ def kvm_available() -> bool:
     return os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
+def _medium_command(iso_path: str | None) -> tuple[str, dict]:
+    """QMP (command, arguments) to load an ISO into — or eject — the swappable
+    cd0 drive. None ejects (force opens a guest-locked tray); a path inserts a
+    read-only medium."""
+    if iso_path is None:
+        return "eject", {"id": CD_DEVICE_ID, "force": True}
+    return "blockdev-change-medium", {
+        "id": CD_DEVICE_ID, "filename": iso_path,
+        "format": "raw", "read-only-mode": "read-only",
+    }
+
+
 class QmpError(Exception):
     pass
 
@@ -113,6 +125,7 @@ class Runtime(Protocol):
     def terminate(self, pid: int, force: bool = False) -> None: ...
     def qmp_execute(self, qmp_path: Path, command: str,
                     arguments: dict | None = None) -> dict: ...
+    def change_medium(self, qmp_path: Path, iso_path: str | None) -> None: ...
 
 
 class QemuRuntime:
@@ -221,6 +234,10 @@ class QemuRuntime:
         finally:
             f.close()
             sock.close()
+
+    def change_medium(self, qmp_path: Path, iso_path: str | None) -> None:
+        command, arguments = _medium_command(iso_path)
+        self.qmp_execute(qmp_path, command, arguments)
 
     @staticmethod
     def _qmp_send(f, command: str, arguments: dict | None = None) -> None:

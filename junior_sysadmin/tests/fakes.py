@@ -14,6 +14,7 @@ class FakeRuntime:
         self.alive: set[int] = set()
         self.qmp_calls: list[tuple[str, str]] = []
         self.qmp_commands: list[dict] = []   # {qmp, command, arguments}
+        self.media_changes: list[tuple[str, str | None]] = []   # (qmp_path, iso|None)
         self.terminated: list[tuple[int, bool]] = []
         self._next_pid = 1000
         self._qmp_error = None
@@ -66,6 +67,9 @@ class FakeRuntime:
         if command == "query-status":
             return {"return": {"status": "running", "running": True}}
         return {"return": {}}
+
+    def change_medium(self, qmp_path, iso_path: str | None) -> None:
+        self.media_changes.append((str(qmp_path), iso_path))
 
     # test helper: simulate the process dying out from under us
     def kill(self, pid: int) -> None:
