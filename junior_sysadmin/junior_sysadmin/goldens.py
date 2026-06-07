@@ -6,6 +6,7 @@ slots/management_vms stay raw in the manifest.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 from pathlib import Path
@@ -194,3 +195,53 @@ def finalize(workspace_root: Path, slug: str, golden_id: str, index: Index,
     _emit(root, slug, index, golden_id, "golden.finalize",
           f"Sealed golden {g.slug}", affected=[sealed_rel], now=now_iso)
     return g
+
+
+def delete_golden(workspace_root: Path, slug: str, golden_id: str, index: Index,
+                  runtime: Runtime, now_iso: str | None = None) -> None:
+    root, lab, gs = _load(workspace_root, slug)
+    g = _find(gs, golden_id)
+    if sessions.is_running(root, golden_id, runtime):
+        raise GoldenStateError("stop the builder before deleting")
+    affected = []
+    if g.builder is not None:
+        shutil.rmtree(root / "builds" / g.builder.build_id, ignore_errors=True)
+        affected.append(f"builds/{g.builder.build_id}")
+    if g.disk is not None:
+        (root / g.disk).unlink(missing_ok=True)
+        affected.append(g.disk)
+    gs = [x for x in gs if x.id != golden_id]
+    _save(root, lab, gs)
+    _emit(root, slug, index, golden_id, "golden.delete",
+          f"Deleted golden {g.slug}", severity="warning", affected=affected,
+          now=now_iso)
+
+
+def clone_to_rebuild(workspace_root: Path, slug: str, golden_id: str,
+                     new_name: str, index: Index, runtime: Runtime,
+                     now_iso: str | None = None) -> Golden:
+    root, lab, gs = _load(workspace_root, slug)
+    src = _find(gs, golden_id)
+    if src.state != READY or src.disk is None:
+        raise GoldenStateError("can only clone a ready golden")
+
+    gid = new_id("gld")
+    build_id = new_id("bld")
+    builder_rel = f"builds/{build_id}/disk.qcow2"
+    runtime.seal(root / src.disk, root / builder_rel)
+
+    clone = Golden(
+        id=gid, name=new_name, slug=slugify(new_name), state=DRAFT,
+        generalized=False, disk=None,
+        hardware=dataclasses.replace(src.hardware),
+        qemu=dataclasses.replace(src.qemu, extra_args=list(src.qemu.extra_args)),
+        answer_template=src.answer_template,
+        builder=Builder(build_id=build_id, disk=builder_rel,
+                        install_iso=None, nat=False),
+    )
+    gs.append(clone)
+    _save(root, lab, gs)
+    _emit(root, slug, index, gid, "golden.clone",
+          f"Cloned {src.slug} -> {clone.slug} for rebuild",
+          affected=[builder_rel], now=now_iso)
+    return clone
