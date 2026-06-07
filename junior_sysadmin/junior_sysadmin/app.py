@@ -96,6 +96,12 @@ class PowerRequest(BaseModel):
     vms: list[dict]          # [{"id": str, "kind": "golden"|"slot"}]
 
 
+class SetCd(BaseModel):
+    kind: str
+    id: str
+    iso: str | None = None
+
+
 def create_app(config: Config, runtime: Runtime | None = None,
                console: ConsoleManager | None = None) -> FastAPI:
     app = FastAPI(title="Junior Sysadmin")
@@ -354,18 +360,21 @@ def create_app(config: Config, runtime: Runtime | None = None,
             st = goldens.golden_status(config.workspace_root, slug, d["id"], runtime)
             vms.append({"kind": "golden", "id": d["id"], "name": st["name"],
                         "state": st["state"], "running": st["running"],
-                        "vnc_port": (st["session"] or {}).get("vnc_port")})
+                        "vnc_port": (st["session"] or {}).get("vnc_port"),
+                        "cd": (d.get("builder") or {}).get("install_iso")})
         for d in lab.slots:
             st = slots.slot_status(config.workspace_root, slug, d["id"], runtime)
             vms.append({"kind": "slot", "id": d["id"], "name": st["name"],
                         "state": st["state"], "running": st["running"],
-                        "vnc_port": (st["session"] or {}).get("vnc_port")})
+                        "vnc_port": (st["session"] or {}).get("vnc_port"),
+                        "cd": d.get("launch_config", {}).get("cd")})
         for d in lab.management_vms:
             st = management.mvm_status(config.workspace_root, slug, d["id"], runtime)
             vms.append({"kind": "management", "id": d["id"], "name": st["name"],
                         "state": "running" if st["running"] else "stopped",
                         "running": st["running"],
-                        "vnc_port": (st["session"] or {}).get("vnc_port")})
+                        "vnc_port": (st["session"] or {}).get("vnc_port"),
+                        "cd": d.get("cd")})
         return vms
 
     @app.post("/api/projects/{slug}/power")
@@ -405,6 +414,19 @@ def create_app(config: Config, runtime: Runtime | None = None,
             except Exception as exc:
                 results.append({"id": vid, "ok": False, "error": str(exc)})
         return {"results": results}
+
+    @app.post("/api/projects/{slug}/cd")
+    def set_cd(slug: str, body: SetCd) -> dict:
+        try:
+            applied = media.set_cd(config.workspace_root, slug, body.kind, body.id,
+                                   index, runtime, body.iso)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except media.MediaNotFoundError:
+            raise HTTPException(status_code=404, detail="vm not found")
+        except (media.MediaError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True, "applied_live": applied}
 
     @app.get("/api/projects/{slug}/isos")
     def list_isos(slug: str) -> list[dict]:
