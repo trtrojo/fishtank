@@ -8,12 +8,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import goldens, management, power, projects, slots
+from . import goldens, management, media, power, projects, slots
 from .config import Config
 from .console import ConsoleManager, make_console_router
 from .index import Index
@@ -405,6 +405,58 @@ def create_app(config: Config, runtime: Runtime | None = None,
             except Exception as exc:
                 results.append({"id": vid, "ok": False, "error": str(exc)})
         return {"results": results}
+
+    @app.get("/api/projects/{slug}/isos")
+    def list_isos(slug: str) -> list[dict]:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        root = config.workspace_root / "projects" / slug
+        isos_dir = root / "isos"
+        if not isos_dir.is_dir():
+            return []
+        mounts = media.iso_mounts(read_lab(root))
+        return [{"name": p.name, "size": p.stat().st_size,
+                 "mounted_by": mounts.get(f"isos/{p.name}", [])}
+                for p in sorted(isos_dir.iterdir())
+                if p.is_file() and p.suffix.lower() == ".iso"]
+
+    @app.post("/api/projects/{slug}/isos", status_code=201)
+    async def upload_iso(slug: str, name: str, request: Request) -> dict:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        if Path(name).name != name or name.startswith(".") \
+                or not name.lower().endswith(".iso"):
+            raise HTTPException(status_code=400, detail="invalid ISO filename")
+        isos_dir = config.workspace_root / "projects" / slug / "isos"
+        isos_dir.mkdir(parents=True, exist_ok=True)
+        dest = isos_dir / name
+        with dest.open("wb") as fh:
+            async for chunk in request.stream():
+                fh.write(chunk)
+        return {"name": name, "size": dest.stat().st_size}
+
+    @app.delete("/api/projects/{slug}/isos/{name}", status_code=204)
+    def delete_iso(slug: str, name: str) -> None:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        if Path(name).name != name:
+            raise HTTPException(status_code=400, detail="invalid ISO filename")
+        root = config.workspace_root / "projects" / slug
+        dest = root / "isos" / name
+        if not dest.is_file():
+            raise HTTPException(status_code=404, detail="iso not found")
+        mounts = media.iso_mounts(read_lab(root)).get(f"isos/{name}", [])
+        if mounts:
+            names = ", ".join(m["name"] for m in mounts)
+            raise HTTPException(status_code=409,
+                                detail=f"ISO is mounted by {names}; eject it first")
+        dest.unlink()
 
     @app.get("/api/projects/{slug}/managements")
     def list_mvms(slug: str) -> list[dict]:
