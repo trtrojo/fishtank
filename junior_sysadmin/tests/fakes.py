@@ -13,6 +13,7 @@ class FakeRuntime:
         self.launched: dict[int, object] = {}   # pid -> LaunchSpec
         self.alive: set[int] = set()
         self.qmp_calls: list[tuple[str, str]] = []
+        self.qmp_commands: list[dict] = []   # {qmp, command, arguments}
         self.terminated: list[tuple[int, bool]] = []
         self._next_pid = 1000
         self._qmp_error = None
@@ -60,6 +61,8 @@ class FakeRuntime:
         if self._qmp_error is not None:
             raise self._qmp_error
         self.qmp_calls.append((str(qmp_path), command))
+        self.qmp_commands.append(
+            {"qmp": str(qmp_path), "command": command, "arguments": arguments})
         if command == "query-status":
             return {"return": {"status": "running", "running": True}}
         return {"return": {}}

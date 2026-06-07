@@ -47,6 +47,20 @@
         <ul id="slots" class="list"></ul>
       </section>
 
+      <section class="panel" id="panel-section">
+        <h2 id="panel-title">Control Panel</h2>
+        <p id="panel-hint" class="muted">Select a project to view its VMs.</p>
+        <div id="bulk-bar" class="bulk-bar hidden">
+          <span id="bulk-count">0 selected</span>
+          <button data-bulk="start" type="button">Start</button>
+          <button data-bulk="shutdown" type="button">Shutdown</button>
+          <button data-bulk="reboot" type="button">Reboot</button>
+          <button data-bulk="cad" type="button">Ctrl+Alt+Del</button>
+          <button data-bulk="off" type="button" class="danger">Force off</button>
+        </div>
+        <div id="vm-grid" class="vm-grid"></div>
+      </section>
+
       <section class="panel hidden" id="console-panel">
         <h2 id="console-title">Console</h2>
         <button id="console-close" type="button">Close console</button>

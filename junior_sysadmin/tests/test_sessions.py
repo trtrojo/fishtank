@@ -77,3 +77,14 @@ def test_stop_session_graceful_tolerates_qmp_error(tmp_path):
     # graceful stop must swallow the QMP error and not raise
     sessions.stop_session(tmp_path, "gld_01", rt, force=False)
     assert (tmp_path / "run" / "gld_01.json").exists()  # left for reconcile
+
+
+def test_sequential_starts_get_distinct_displays(tmp_path):
+    rt = FakeRuntime()
+    a = sessions.start_session(tmp_path, "vm_a", _spec("vm_a"), rt)
+    b = sessions.start_session(tmp_path, "vm_b", _spec("vm_b"), rt)
+    c = sessions.start_session(tmp_path, "vm_c", _spec("vm_c"), rt)
+    displays = {a["vnc_display"], b["vnc_display"], c["vnc_display"]}
+    assert len(displays) == 3                      # all distinct
+    ports = {a["vnc_port"], b["vnc_port"], c["vnc_port"]}
+    assert len(ports) == 3
