@@ -126,7 +126,7 @@ def start_builder(workspace_root: Path, slug: str, golden_id: str, index: Index,
         vnc_display=0, qmp_path="",
         disk_bus=g.qemu.disk_bus, nic_model=g.qemu.nic_model,
         ram_mb=g.hardware.ram_mb, cpu=g.hardware.cpu,
-        cd_iso=cd, nat=g.builder.nat, extra_args=list(g.qemu.extra_args),
+        cd_iso=cd, cd_boot=cd is not None, nat=g.builder.nat, extra_args=list(g.qemu.extra_args),
     )
     session = sessions.start_session(root, golden_id, spec, runtime)
     _emit(root, slug, index, golden_id, "golden.builder.start",

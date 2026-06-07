@@ -29,6 +29,7 @@ def test_start_boots_dual_nic_with_persistent_disk(env):
     assert spec.inner_mcast and spec.inner_port      # inner segment
     assert spec.external_nic == "user"               # external NAT NIC
     assert spec.cd_iso.endswith("win2003.iso")       # install CD mounted
+    assert spec.cd_boot is True                  # install CD boots first
     assert spec.ram_mb == 2048 and spec.cpu == 2
     assert management.mvm_status(workspace, "corp-lab", m.id, rt)["running"] is True
 

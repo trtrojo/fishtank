@@ -160,7 +160,7 @@ def _launch_spec(root: Path, slug: str, m: ManagementVM) -> LaunchSpec:
         vnc_display=0, qmp_path="",
         disk_bus=m.qemu.disk_bus, nic_model=m.qemu.nic_model,
         ram_mb=m.hardware.ram_mb, cpu=m.hardware.cpu,
-        cd_iso=cd, mac=m.inner_nic_mac,
+        cd_iso=cd, cd_boot=cd is not None, mac=m.inner_nic_mac,
         inner_mcast=network.mcast_address(slug), inner_port=network.mcast_port(slug),
         external_nic=ext, extra_args=list(m.qemu.extra_args),
     )

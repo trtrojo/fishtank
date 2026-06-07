@@ -25,6 +25,7 @@ def test_start_builder_launches_with_cd_and_marker(env):
     spec = rt.launched[session["pid"]]
     assert spec.name == f"junior:{g.id}"
     assert spec.cd_iso.endswith("winxp.iso")
+    assert spec.cd_boot is True                  # installer boots from the CD
     assert spec.disk.endswith(g.builder.disk)
     assert goldens.golden_status(workspace, "corp-lab", g.id, rt)["running"] is True
     assert any(e["operation"] == "golden.builder.start" for e in idx.list_events())

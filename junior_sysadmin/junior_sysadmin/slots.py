@@ -240,14 +240,14 @@ def _launch_spec(root: Path, slug: str, s: Slot, golden: Golden) -> LaunchSpec:
             floppy = built
         else:
             cds.append({"file": built, "id": "answercd"})
-    if lc.cd:
-        cds.append({"file": str((root / lc.cd).resolve()), "id": "launchcd"})
+    cd_iso = str((root / lc.cd).resolve()) if lc.cd else None
     return LaunchSpec(
         name=f"junior:{s.id}",
         disk=str((root / s.deploy.overlay).resolve()),
         vnc_display=0, qmp_path="",
         disk_bus=golden.qemu.disk_bus, nic_model=golden.qemu.nic_model,
         ram_mb=ram, cpu=cpu,
+        cd_iso=cd_iso,
         mac=s.identity.mac,
         inner_mcast=network.mcast_address(slug), inner_port=network.mcast_port(slug),
         floppy=floppy, cds=cds, extra_args=list(golden.qemu.extra_args),

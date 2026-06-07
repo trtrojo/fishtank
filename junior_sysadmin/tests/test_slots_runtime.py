@@ -37,6 +37,7 @@ def test_start_boots_on_inner_net_with_identity(deployed):
     assert spec.inner_mcast and spec.inner_port
     assert spec.disk.endswith("slots/ws01/overlay.qcow2")
     assert spec.floppy.endswith("slots/ws01/answer.img")
+    assert spec.cd_boot is False                 # slots boot the installed disk, not the CD
     assert spec.ram_mb == 2048
     assert slots.slot_status(workspace, "corp-lab", s.id, rt)["running"] is True
 
