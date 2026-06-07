@@ -12,7 +12,6 @@ import asyncio
 import json
 import threading
 import time
-from pathlib import Path
 from typing import Callable
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -153,11 +152,17 @@ def make_console_router(config: Config, runtime: Runtime,
                       quality: int = Query(75, ge=1, le=100),
                       fps: int = Query(15, ge=1, le=60)) -> StreamingResponse:
         client = _resolve_client(config, runtime, console, slug, gid)
+        root = config.workspace_root / "projects" / slug
 
         def gen():
             last = -1
+            ticks = 0
             interval = 1.0 / fps
             while client.alive:
+                ticks += 1
+                if ticks % max(1, fps) == 0 and not sessions.is_running(root, gid, runtime):
+                    console.close(gid)
+                    break
                 if client.connected and client.version != last:
                     jpeg, _ = client.get_jpeg(quality)
                     last = client.version
@@ -208,8 +213,17 @@ def make_console_router(config: Config, runtime: Runtime,
 
         async def push():
             last_ver, last_status = -1, None
+            ticks = 0
             try:
                 while client.alive:
+                    # The retry-enabled upstream stays "alive" (reconnecting)
+                    # forever if the VM dies on its own, so periodically (~1s)
+                    # confirm the VM is still running and reap the shared
+                    # upstream when it's gone.
+                    ticks += 1
+                    if ticks % 20 == 0 and not sessions.is_running(root, gid, runtime):
+                        console.close(gid)
+                        break
                     if client.status != last_status:
                         await websocket.send_text(
                             json.dumps({"type": "status", "status": client.status}))

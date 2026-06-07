@@ -58,3 +58,20 @@ def test_ws_closes_when_builder_not_running(ctx):
     with pytest.raises(Exception):
         with client.websocket_connect(_ws_url(gid)) as ws:
             ws.receive_json()
+
+
+def test_ws_reaps_console_when_vm_dies(ctx, monkeypatch):
+    client, rt, console, gid = ctx
+    import time
+    import junior_sysadmin.console as c
+    with client.websocket_connect(_ws_url(gid)) as ws:
+        ws.receive_json()  # initial status
+        # Simulate the builder powering itself off: is_running now False while
+        # the (fake) upstream still reports alive.
+        monkeypatch.setattr(c.sessions, "is_running",
+                            lambda root, vm_id, runtime: False)
+        # The push loop checks is_running ~every 1s and reaps the upstream.
+        deadline = time.time() + 5
+        while console.get(gid) is not None and time.time() < deadline:
+            time.sleep(0.1)
+    assert console.get(gid) is None  # shared upstream was closed/reaped
