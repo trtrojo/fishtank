@@ -13,7 +13,7 @@ import os
 import signal
 import socket
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -30,7 +30,7 @@ class LaunchSpec:
     cpu: int = 1
     cd_iso: str | None = None       # absolute path or None
     nat: bool = False               # build-time user-mode NIC (internet)
-    accel: str | None = None        # e.g. "tcg"; None lets QEMU choose
+    accel: str | None = None        # "kvm"|"tcg"; None -> QemuRuntime auto-selects
     extra_args: list = field(default_factory=list)
     mac: str | None = None             # NIC MAC (slots)
     inner_mcast: str | None = None     # project inner segment mcast group
@@ -45,6 +45,9 @@ def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -
             "-smp", str(spec.cpu)]
     if spec.accel:
         argv += ["-accel", spec.accel]
+        if spec.accel == "kvm":
+            # expose the host CPU under hardware virt for full speed + feature set
+            argv += ["-cpu", "host"]
     argv += ["-drive", f"file={spec.disk},if={spec.disk_bus},format=qcow2"]
     if spec.cd_iso:
         argv += ["-drive", f"file={spec.cd_iso},media=cdrom", "-boot", "order=dc"]
@@ -74,6 +77,13 @@ def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -
              "-qmp", f"unix:{spec.qmp_path},server,nowait"]
     argv += list(spec.extra_args)
     return argv
+
+
+def kvm_available() -> bool:
+    """True if hardware acceleration is usable: /dev/kvm exists and the current
+    user can read/write it (i.e. is in the `kvm` group). Falls back to TCG
+    software emulation when False."""
+    return os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 
 class QmpError(Exception):
@@ -126,7 +136,17 @@ class QemuRuntime:
                         str(src), str(dst)], check=True, capture_output=True)
 
     # --- process ops ----------------------------------------------------
+    @staticmethod
+    def _with_default_accel(spec: LaunchSpec) -> LaunchSpec:
+        """Pick the accelerator when the spec doesn't already fix one: KVM if the
+        host supports it, else TCG. Skipped if accel is set explicitly or an
+        -accel flag was passed via extra_args (the gated qemu tests force tcg)."""
+        if spec.accel is None and "-accel" not in spec.extra_args:
+            return replace(spec, accel="kvm" if kvm_available() else "tcg")
+        return spec
+
     def launch(self, spec: LaunchSpec) -> int:
+        spec = self._with_default_accel(spec)
         argv = build_qemu_argv(spec, self.qemu_binary)
         log = Path(spec.qmp_path).with_suffix(".log")
         log.parent.mkdir(parents=True, exist_ok=True)

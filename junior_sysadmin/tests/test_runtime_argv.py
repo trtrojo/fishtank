@@ -1,4 +1,5 @@
-from junior_sysadmin.runtime import LaunchSpec, build_qemu_argv
+from junior_sysadmin import runtime as rt
+from junior_sysadmin.runtime import LaunchSpec, QemuRuntime, build_qemu_argv
 
 
 def _spec(**kw) -> LaunchSpec:
@@ -52,6 +53,50 @@ def test_accel_and_extra_args():
     argv = build_qemu_argv(_spec(accel="tcg", extra_args=["-no-reboot"]))
     assert ("-accel", "tcg") in _pairs(argv)
     assert argv[-1] == "-no-reboot"
+
+
+def test_tcg_has_no_cpu_host():
+    argv = build_qemu_argv(_spec(accel="tcg"))
+    assert "-cpu" not in argv          # host-cpu passthrough is KVM-only
+
+
+def test_kvm_adds_cpu_host():
+    argv = build_qemu_argv(_spec(accel="kvm"))
+    assert ("-accel", "kvm") in _pairs(argv)
+    assert ("-cpu", "host") in _pairs(argv)
+
+
+def test_default_accel_picks_kvm_when_available(monkeypatch):
+    monkeypatch.setattr(rt, "kvm_available", lambda: True)
+    spec = QemuRuntime._with_default_accel(_spec())          # accel=None
+    assert spec.accel == "kvm"
+
+
+def test_default_accel_falls_back_to_tcg(monkeypatch):
+    monkeypatch.setattr(rt, "kvm_available", lambda: False)
+    spec = QemuRuntime._with_default_accel(_spec())
+    assert spec.accel == "tcg"
+
+
+def test_default_accel_respects_explicit_accel(monkeypatch):
+    monkeypatch.setattr(rt, "kvm_available", lambda: True)
+    spec = QemuRuntime._with_default_accel(_spec(accel="tcg"))
+    assert spec.accel == "tcg"         # explicit choice wins
+
+
+def test_default_accel_respects_extra_args_accel(monkeypatch):
+    # the gated qemu tests inject "-accel tcg" via extra_args; don't override it
+    monkeypatch.setattr(rt, "kvm_available", lambda: True)
+    spec = QemuRuntime._with_default_accel(_spec(extra_args=["-accel", "tcg"]))
+    assert spec.accel is None          # left untouched, extra_args drives it
+
+
+def test_kvm_available_probe(monkeypatch):
+    monkeypatch.setattr(rt.os.path, "exists", lambda p: p == "/dev/kvm")
+    monkeypatch.setattr(rt.os, "access", lambda p, m: True)
+    assert rt.kvm_available() is True
+    monkeypatch.setattr(rt.os.path, "exists", lambda p: False)
+    assert rt.kvm_available() is False
 
 
 def test_custom_binary():
