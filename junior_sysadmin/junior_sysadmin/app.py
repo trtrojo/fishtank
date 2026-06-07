@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import goldens, projects, slots
+from . import goldens, power, projects, slots
 from .config import Config
 from .console import ConsoleManager, make_console_router
 from .index import Index
@@ -61,6 +61,11 @@ class EditSlot(BaseModel):
 
 class StopSlot(BaseModel):
     force: bool = False
+
+
+class PowerRequest(BaseModel):
+    action: str
+    vms: list[dict]          # [{"id": str, "kind": "golden"|"slot"}]
 
 
 def create_app(config: Config, runtime: Runtime | None = None,
@@ -327,6 +332,41 @@ def create_app(config: Config, runtime: Runtime | None = None,
                         "state": st["state"], "running": st["running"],
                         "vnc_port": (st["session"] or {}).get("vnc_port")})
         return vms
+
+    @app.post("/api/projects/{slug}/power")
+    def bulk_power(slug: str, body: PowerRequest) -> dict:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        if body.action != "start" and body.action not in power.ACTIONS:
+            raise HTTPException(status_code=400,
+                                detail=f"unknown power action {body.action!r}")
+        root = config.workspace_root / "projects" / slug
+        results = []
+        for vm in body.vms:
+            vid = vm.get("id")
+            kind = vm.get("kind")
+            try:
+                if body.action == "start":
+                    if kind == "golden":
+                        goldens.start_builder(config.workspace_root, slug, vid,
+                                              index, runtime)
+                    elif kind == "slot":
+                        slots.start_slot(config.workspace_root, slug, vid,
+                                         index, runtime)
+                    else:
+                        raise ValueError(f"cannot start kind {kind!r}")
+                else:
+                    try:
+                        power.power_action(root, vid, runtime, body.action)
+                    finally:
+                        if body.action == "off":
+                            console.close(vid)
+                results.append({"id": vid, "ok": True})
+            except Exception as exc:
+                results.append({"id": vid, "ok": False, "error": str(exc)})
+        return {"results": results}
 
     @app.get("/")
     def root() -> FileResponse:
