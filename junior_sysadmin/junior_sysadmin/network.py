@@ -27,3 +27,14 @@ def mcast_address(slug: str) -> str:
     """Admin-scoped multicast address in 239.0.0.0/8, e.g. '239.12.34.56'."""
     d = _digest(slug)
     return f"239.{d[2]}.{d[3]}.{d[4]}"
+
+
+def slot_mac(slug: str, index: int) -> str:
+    """Per-slot MAC = the project's 4-octet prefix + 2 octets from `index`."""
+    return f"{mac_prefix(slug)}:{(index >> 8) & 0xFF:02x}:{index & 0xFF:02x}"
+
+
+def mcast_port(slug: str) -> int:
+    """Deterministic UDP port for the project's inner socket/mcast segment."""
+    d = _digest(slug)
+    return 1024 + ((d[5] << 8 | d[6]) % (65535 - 1024))

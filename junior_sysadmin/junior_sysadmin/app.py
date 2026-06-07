@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import goldens, projects
+from . import goldens, projects, slots
 from .config import Config
 from .console import ConsoleManager, make_console_router
 from .index import Index
@@ -45,6 +45,24 @@ class CloneGolden(BaseModel):
     name: str
 
 
+class CreateSlot(BaseModel):
+    name: str
+    hostname: str
+    golden_id: str
+    role: str | None = None
+
+
+class EditSlot(BaseModel):
+    hostname: str | None = None
+    role: str | None = None
+    launch_config: dict | None = None
+    answer_media: dict | None = None
+
+
+class StopSlot(BaseModel):
+    force: bool = False
+
+
 def create_app(config: Config, runtime: Runtime | None = None,
                console: ConsoleManager | None = None) -> FastAPI:
     app = FastAPI(title="Junior Sysadmin")
@@ -54,6 +72,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
     index = Index.open(config.db_path)
     index.rebuild(config.workspace_root)
     goldens.reconcile_all(config.workspace_root, runtime, index)
+    slots.reconcile_all(config.workspace_root, runtime)
     app.state.config = config
     app.state.index = index
     app.state.runtime = runtime
@@ -194,6 +213,98 @@ def create_app(config: Config, runtime: Runtime | None = None,
         except goldens.GoldenStateError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         console.close(gid)
+
+    @app.get("/api/projects/{slug}/slots")
+    def list_slots(slug: str) -> list[dict]:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        lab = read_lab(config.workspace_root / "projects" / slug)
+        return [slots.slot_status(config.workspace_root, slug, d["id"], runtime)
+                for d in lab.slots]
+
+    @app.post("/api/projects/{slug}/slots", status_code=201)
+    def create_slot(slug: str, body: CreateSlot) -> dict:
+        try:
+            s = slots.create_slot(config.workspace_root, slug, body.name,
+                                  body.golden_id, index, hostname=body.hostname,
+                                  role=body.role)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except slots.SlotExistsError:
+            raise HTTPException(status_code=409, detail="slot name already exists")
+        except slots.SlotError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return s.to_dict()
+
+    @app.get("/api/projects/{slug}/slots/{sid}")
+    def get_slot(slug: str, sid: str) -> dict:
+        try:
+            return slots.slot_status(config.workspace_root, slug, sid, runtime)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except slots.SlotNotFoundError:
+            raise HTTPException(status_code=404, detail="slot not found")
+
+    @app.patch("/api/projects/{slug}/slots/{sid}")
+    def edit_slot(slug: str, sid: str, body: EditSlot) -> dict:
+        try:
+            s = slots.edit_slot(config.workspace_root, slug, sid, index,
+                                hostname=body.hostname, role=body.role,
+                                launch_config=body.launch_config,
+                                answer_media=body.answer_media)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except slots.SlotNotFoundError:
+            raise HTTPException(status_code=404, detail="slot not found")
+        return s.to_dict()
+
+    @app.delete("/api/projects/{slug}/slots/{sid}", status_code=204)
+    def delete_slot(slug: str, sid: str) -> None:
+        try:
+            slots.delete_slot(config.workspace_root, slug, sid, index, runtime)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except slots.SlotNotFoundError:
+            raise HTTPException(status_code=404, detail="slot not found")
+        except slots.SlotStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        console.close(sid)
+
+    def _slot_action(action, slug, sid, **kw):
+        try:
+            return action(config.workspace_root, slug, sid, index, runtime, **kw)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except slots.SlotNotFoundError:
+            raise HTTPException(status_code=404, detail="slot not found")
+        except slots.SlotStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        except slots.SlotError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/projects/{slug}/slots/{sid}/deploy")
+    def deploy_slot(slug: str, sid: str) -> dict:
+        return _slot_action(slots.deploy_slot, slug, sid).to_dict()
+
+    @app.post("/api/projects/{slug}/slots/{sid}/undeploy")
+    def undeploy_slot(slug: str, sid: str) -> dict:
+        return _slot_action(slots.undeploy_slot, slug, sid).to_dict()
+
+    @app.post("/api/projects/{slug}/slots/{sid}/start")
+    def start_slot(slug: str, sid: str) -> dict:
+        return _slot_action(slots.start_slot, slug, sid)
+
+    @app.post("/api/projects/{slug}/slots/{sid}/stop")
+    def stop_slot(slug: str, sid: str, body: StopSlot) -> dict:
+        _slot_action(slots.stop_slot, slug, sid, force=body.force)
+        console.close(sid)
+        return {"stopped": True}
+
+    @app.post("/api/projects/{slug}/slots/{sid}/reset")
+    def reset_slot(slug: str, sid: str) -> dict:
+        return _slot_action(slots.reset_slot, slug, sid).to_dict()
 
     @app.get("/")
     def root() -> FileResponse:

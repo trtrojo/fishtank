@@ -59,6 +59,7 @@ document.getElementById("project-form").addEventListener("submit", async (ev) =>
 document.getElementById("refresh").addEventListener("click", () => {
   refreshProjects();
   refreshGoldens();
+  refreshSlots();
 });
 refreshProjects();
 
@@ -101,7 +102,11 @@ function selectProject(slug) {
   document.getElementById("goldens-title").textContent = `Goldens — ${slug}`;
   document.getElementById("goldens-hint").classList.add("hidden");
   document.getElementById("golden-form").classList.remove("hidden");
+  document.getElementById("slots-title").textContent = `Slots — ${slug}`;
+  document.getElementById("slots-hint").classList.add("hidden");
+  document.getElementById("slot-form").classList.remove("hidden");
   refreshGoldens();
+  refreshSlots();
 }
 
 async function refreshGoldens() {
@@ -133,7 +138,7 @@ async function refreshGoldens() {
     }
     if (g.running) {
       actions.append(mk("Stop", async () => { await goldenApi.stop(selectedSlug, g.id); refreshGoldens(); }));
-      actions.append(mk("Console", () => openConsole(selectedSlug, g.id, g.name)));
+      actions.append(mk("Console", () => openConsole(selectedSlug, "goldens", g.id, g.name)));
     }
     if (g.state === "ready") actions.append(mk("Clone", async () => {
       const name = prompt("New golden name for the rebuild:");
@@ -162,15 +167,104 @@ document.getElementById("golden-form").addEventListener("submit", async (ev) => 
   refreshGoldens();
 });
 
+// --- slots ---
+const slotApi = {
+  list: (slug) => fetch(`/api/projects/${slug}/slots`).then((r) => r.json()),
+  create: (slug, body) =>
+    fetch(`/api/projects/${slug}/slots`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  deploy: (slug, sid) => fetch(`/api/projects/${slug}/slots/${sid}/deploy`, { method: "POST" }),
+  undeploy: (slug, sid) => fetch(`/api/projects/${slug}/slots/${sid}/undeploy`, { method: "POST" }),
+  start: (slug, sid) => fetch(`/api/projects/${slug}/slots/${sid}/start`, { method: "POST" }),
+  stop: (slug, sid) =>
+    fetch(`/api/projects/${slug}/slots/${sid}/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true }),
+    }),
+  reset: (slug, sid) => fetch(`/api/projects/${slug}/slots/${sid}/reset`, { method: "POST" }),
+  remove: (slug, sid) => fetch(`/api/projects/${slug}/slots/${sid}`, { method: "DELETE" }),
+};
+
+async function refreshSlots() {
+  if (!selectedSlug) return;
+  const [slotList, goldenList] = await Promise.all([
+    slotApi.list(selectedSlug),
+    goldenApi.list(selectedSlug),
+  ]);
+  const select = document.getElementById("slot-golden");
+  select.innerHTML = "";
+  for (const g of goldenList.filter((g) => g.state === "ready")) {
+    const opt = document.createElement("option");
+    opt.value = g.id;
+    opt.textContent = g.name;
+    select.append(opt);
+  }
+  const ul = document.getElementById("slots");
+  ul.innerHTML = "";
+  for (const s of slotList) {
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    const where = s.running && s.session ? ` — VNC 127.0.0.1:${s.session.vnc_port}` : "";
+    label.textContent = `${s.name} [${s.state}]${s.running ? " (running)" : ""}${where}`;
+    const actions = document.createElement("span");
+    const mk = (text, fn) => {
+      const b = document.createElement("button");
+      b.textContent = text;
+      b.onclick = fn;
+      return b;
+    };
+    if (s.state === "empty") {
+      actions.append(mk("Deploy", async () => { await slotApi.deploy(selectedSlug, s.id); refreshSlots(); }));
+      actions.append(mk("Delete", async () => {
+        if (confirm(`Delete slot ${s.name}?`)) { await slotApi.remove(selectedSlug, s.id); refreshSlots(); }
+      }));
+    } else if (s.state === "deployed" && !s.running) {
+      actions.append(mk("Start", async () => { await slotApi.start(selectedSlug, s.id); refreshSlots(); }));
+      actions.append(mk("Reset", async () => { await slotApi.reset(selectedSlug, s.id); refreshSlots(); }));
+      actions.append(mk("Undeploy", async () => { await slotApi.undeploy(selectedSlug, s.id); refreshSlots(); }));
+      actions.append(mk("Delete", async () => {
+        if (confirm(`Delete slot ${s.name}?`)) { await slotApi.remove(selectedSlug, s.id); refreshSlots(); }
+      }));
+    } else if (s.running) {
+      actions.append(mk("Stop", async () => { await slotApi.stop(selectedSlug, s.id); refreshSlots(); }));
+      actions.append(mk("Console", () => openConsole(selectedSlug, "slots", s.id, s.name)));
+    }
+    li.append(label, actions);
+    ul.append(li);
+  }
+}
+
+document.getElementById("slot-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!selectedSlug) return;
+  const golden_id = document.getElementById("slot-golden").value;
+  if (!golden_id) return;
+  const body = {
+    name: document.getElementById("slot-name").value.trim(),
+    hostname: document.getElementById("slot-hostname").value.trim(),
+    golden_id,
+  };
+  if (!body.name || !body.hostname) return;
+  const r = await slotApi.create(selectedSlug, body);
+  if (!r.ok) alert((await r.json()).detail);
+  document.getElementById("slot-name").value = "";
+  document.getElementById("slot-hostname").value = "";
+  refreshSlots();
+});
+
 // --- console ---
 let activeViewer = null;
 
-function openConsole(slug, gid, name) {
+function openConsole(slug, kind, id, name) {
   closeConsole();
   document.getElementById("console-panel").classList.remove("hidden");
   document.getElementById("console-title").textContent = `Console — ${name}`;
   activeViewer = new VNCViewer("#console-host", {
-    basePath: `/api/projects/${slug}/goldens/${gid}/console`,
+    basePath: `/api/projects/${slug}/${kind}/${id}/console`,
     toolbar: true,
   });
 }

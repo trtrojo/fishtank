@@ -51,16 +51,17 @@ def test_launch_qmp_reconcile_and_stop(tmp_path):
         accel="tcg", extra_args=["-S"],   # tcg for portability; -S freezes CPU
     )
     session = sessions.start_session(tmp_path, "smoke_01", spec, rt)
+    qmp = sessions.qmp_path(tmp_path, "smoke_01")
     try:
         deadline = time.time() + 10
-        while not (tmp_path / "run" / "smoke_01.qmp").exists() and time.time() < deadline:
+        while not qmp.exists() and time.time() < deadline:
             time.sleep(0.1)
 
-        assert (tmp_path / "run" / "smoke_01.qmp").exists(), "QMP socket did not appear"
+        assert qmp.exists(), "QMP socket did not appear"
 
         assert sessions.reconcile(tmp_path, "smoke_01", rt) == sessions.RunStatus.RUNNING
 
-        resp = rt.qmp_execute(tmp_path / "run" / "smoke_01.qmp", "query-status")
+        resp = rt.qmp_execute(qmp, "query-status")
         assert resp["return"]["status"] == "prelaunch"   # -S freezes the CPU pre-launch
     finally:
         sessions.stop_session(tmp_path, "smoke_01", rt, force=True)

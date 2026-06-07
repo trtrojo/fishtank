@@ -30,7 +30,11 @@ def session_file(lab_root: Path, vm_id: str) -> Path:
 
 
 def qmp_path(lab_root: Path, vm_id: str) -> Path:
-    return run_dir(lab_root) / f"{vm_id}.qmp"
+    # AF_UNIX paths are capped at 107 usable characters on Linux. Deep lab
+    # directory trees can exceed that limit, so QMP sockets live in /tmp where
+    # the path is guaranteed short. The socket is host-specific volatile state
+    # (PLAN.md: "run/*.qmp — host-specific runtime files") so /tmp is correct.
+    return Path("/tmp") / f"junior-{vm_id}.qmp"
 
 
 def read_session(lab_root: Path, vm_id: str) -> dict | None:
@@ -46,8 +50,9 @@ def read_session(lab_root: Path, vm_id: str) -> dict | None:
 
 
 def cleanup_session(lab_root: Path, vm_id: str) -> None:
-    for suffix in (".json", ".qmp", ".log"):
+    for suffix in (".json", ".log"):
         (run_dir(lab_root) / f"{vm_id}{suffix}").unlink(missing_ok=True)
+    qmp_path(lab_root, vm_id).unlink(missing_ok=True)
 
 
 def _port_free(port: int, host: str = "127.0.0.1") -> bool:

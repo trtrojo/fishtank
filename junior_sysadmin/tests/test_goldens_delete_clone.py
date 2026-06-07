@@ -85,3 +85,13 @@ def test_clone_to_existing_name_rejected(env):
     # cloning to a name whose slug already exists must be rejected
     with pytest.raises(goldens.GoldenExistsError):
         goldens.clone_to_rebuild(workspace, "corp-lab", ready.id, "WinXP", idx, rt)
+
+
+def test_delete_golden_blocked_when_slots_bound(env):
+    workspace, idx, rt, g = env
+    from junior_sysadmin import slots
+    ready = goldens.finalize(workspace, "corp-lab", g.id, idx, rt,
+                             confirm_generalized=True)
+    slots.create_slot(workspace, "corp-lab", "ws01", ready.id, idx, hostname="WS01")
+    with pytest.raises(goldens.GoldenStateError):
+        goldens.delete_golden(workspace, "corp-lab", ready.id, idx, rt)
