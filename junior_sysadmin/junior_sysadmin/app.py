@@ -306,6 +306,28 @@ def create_app(config: Config, runtime: Runtime | None = None,
     def reset_slot(slug: str, sid: str) -> dict:
         return _slot_action(slots.reset_slot, slug, sid).to_dict()
 
+    @app.get("/api/projects/{slug}/vms")
+    def list_vms(slug: str) -> list[dict]:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        lab = read_lab(config.workspace_root / "projects" / slug)
+        vms: list[dict] = []
+        for d in lab.goldens:
+            if not d.get("builder"):          # only draft builders are runnable VMs
+                continue
+            st = goldens.golden_status(config.workspace_root, slug, d["id"], runtime)
+            vms.append({"kind": "golden", "id": d["id"], "name": st["name"],
+                        "state": st["state"], "running": st["running"],
+                        "vnc_port": (st["session"] or {}).get("vnc_port")})
+        for d in lab.slots:
+            st = slots.slot_status(config.workspace_root, slug, d["id"], runtime)
+            vms.append({"kind": "slot", "id": d["id"], "name": st["name"],
+                        "state": st["state"], "running": st["running"],
+                        "vnc_port": (st["session"] or {}).get("vnc_port")})
+        return vms
+
     @app.get("/")
     def root() -> FileResponse:
         return FileResponse(_STATIC_DIR / "index.html")
