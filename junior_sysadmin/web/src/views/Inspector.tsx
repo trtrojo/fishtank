@@ -1,6 +1,8 @@
+import { useState } from "react";
 import type { LabStore } from "../store/useLab";
 import { type Tokens, MONO } from "../ui/tokens";
 import { Btn, StatusBadge, Spinner, statusMeta } from "../ui/components";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { SvgIcon } from "../ui/icons";
 import { Screenshot } from "./common";
 import { uidOf, startVm } from "./VmCard";
@@ -18,6 +20,7 @@ export function EmptyInspector({ t }: { t: Tokens }) {
 }
 
 export function Inspector({ vm, L, t }: { vm: any; L: LabStore; t: Tokens }) {
+  const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
   const m = statusMeta(vm, vm.kind, t);
   const rows: [string, string][] = vm.kind === "slot"
     ? [["hostname", vm.host], ["mac", vm.mac], ["golden", vm.golden], ["role", vm.role || "—"], ["disk", "overlay (disposable)"], ["vnc", vm.running && vm.vnc ? `127.0.0.1:${vm.vnc}` : "—"]]
@@ -56,11 +59,11 @@ export function Inspector({ vm, L, t }: { vm: any; L: LabStore; t: Tokens }) {
           ? <><Btn t={t} variant="primary" icon="term" size="sm" onClick={() => L.openConsole(uidOf(vm))}>Console</Btn>
               <Btn t={t} size="sm" icon="reboot" onClick={() => L.power("reboot", uidOf(vm))}>Reboot</Btn>
               <Btn t={t} size="sm" onClick={() => L.power("shutdown", uidOf(vm))}>Shutdown</Btn>
-              {vm.kind === "slot" && <Btn t={t} size="sm" icon="restore" onClick={() => L.slotReset(vm.id)}>Reset</Btn>}
-              <Btn t={t} size="sm" variant="danger" onClick={() => L.power("off", uidOf(vm))}>Force off</Btn></>
+              {vm.kind === "slot" && <Btn t={t} size="sm" icon="restore" onClick={() => setConfirm({ title: `Reset ${vm.name}? The overlay disk will be discarded.`, run: () => L.slotReset(vm.id) })}>Reset</Btn>}
+              <Btn t={t} size="sm" variant="danger" onClick={() => setConfirm({ title: `Force off ${vm.name}?`, run: () => L.power("off", uidOf(vm)) })}>Force off</Btn></>
           : <><Btn t={t} variant="primary" icon="play" size="sm" onClick={() => startVm(L, vm)}>Start</Btn>
               {vm.kind === "golden" && vm.state === "draft" && <Btn t={t} size="sm" icon="lock" onClick={() => L.goldenFinalize(vm.id)}>Finalize</Btn>}
-              {vm.kind === "slot" && vm.state === "deployed" && <Btn t={t} size="sm" icon="restore" onClick={() => L.slotReset(vm.id)}>Reset</Btn>}</>}
+              {vm.kind === "slot" && vm.state === "deployed" && <Btn t={t} size="sm" icon="restore" onClick={() => setConfirm({ title: `Reset ${vm.name}? The overlay disk will be discarded.`, run: () => L.slotReset(vm.id) })}>Reset</Btn>}</>}
       </div>
 
       <div style={{ flex: 1 }}></div>
@@ -74,6 +77,9 @@ export function Inspector({ vm, L, t }: { vm: any; L: LabStore; t: Tokens }) {
           </div>
         )) : <div style={{ fontSize: 11, color: t.txt3 }}>No recent activity.</div>}
       </div>
+      <ConfirmDialog t={t} open={!!confirm} title={confirm?.title ?? ""}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => { confirm?.run(); setConfirm(null); }} />
     </>
   );
 }
