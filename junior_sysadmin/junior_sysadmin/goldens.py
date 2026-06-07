@@ -245,3 +245,30 @@ def clone_to_rebuild(workspace_root: Path, slug: str, golden_id: str,
           f"Cloned {src.slug} -> {clone.slug} for rebuild",
           affected=[builder_rel], now=now_iso)
     return clone
+
+
+def reconcile_all(workspace_root: Path, runtime: Runtime, index: Index) -> None:
+    """Startup sweep over every lab's goldens. Reconciles builder sessions
+    (cleaning stale run files) and recovers goldens stuck in FINALIZING (process
+    killed mid-seal): clean the partial .tmp and revert to draft so the operator
+    can retry."""
+    projects_dir = Path(workspace_root) / "projects"
+    if not projects_dir.exists():
+        return
+    for lab_json in sorted(projects_dir.glob("*/lab.json")):
+        root = lab_json.parent
+        lab = read_lab(root)
+        slug = lab.project.slug
+        gs = [Golden.from_dict(d) for d in lab.goldens]
+        changed = False
+        for g in gs:
+            sessions.reconcile(root, g.id, runtime)
+            if g.state == FINALIZING:
+                (root / f"goldens/{g.slug}.qcow2.tmp").unlink(missing_ok=True)
+                g.state = DRAFT
+                changed = True
+                _emit(root, slug, index, g.id, "golden.finalize",
+                      f"Recovered {g.slug} from interrupted finalize; reverted to draft",
+                      severity="warning", status="error")
+        if changed:
+            _save(root, lab, gs)
