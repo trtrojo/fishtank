@@ -3,89 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Junior Sysadmin</title>
-    <link rel="stylesheet" href="/static/style.css" />
+    <title>Junior Sysadmin — Mission Control</title>
+    <script type="module" crossorigin src="/static/assets/index-A5qJ7QpG.js"></script>
+    <link rel="stylesheet" crossorigin href="/static/assets/index-DPa_xebx.css">
   </head>
   <body>
-    <main class="app">
-      <header class="topbar">
-        <h1>Junior Sysadmin</h1>
-        <button id="refresh" type="button">Refresh</button>
-      </header>
-
-      <section class="panel">
-        <h2>Projects</h2>
-        <form id="project-form" class="inline-form">
-          <input id="project-name" name="name" placeholder="Project name"
-                 autocomplete="off" required />
-          <button type="submit">Create</button>
-        </form>
-        <ul id="projects" class="list"></ul>
-      </section>
-
-      <section class="panel">
-        <h2 id="goldens-title">Goldens</h2>
-        <p id="goldens-hint" class="muted">Select a project to manage goldens.</p>
-        <form id="golden-form" class="inline-form hidden">
-          <input id="golden-name" placeholder="Golden name" autocomplete="off" required />
-          <input id="golden-iso" placeholder="Install ISO path (host)" autocomplete="off" required />
-          <input id="golden-size" type="number" min="1" value="20" title="Disk GB" />
-          <button type="submit">Create draft</button>
-        </form>
-        <ul id="goldens" class="list"></ul>
-      </section>
-
-      <section class="panel">
-        <h2 id="slots-title">Slots</h2>
-        <p id="slots-hint" class="muted">Select a project to manage slots.</p>
-        <form id="slot-form" class="inline-form hidden">
-          <input id="slot-name" placeholder="Slot name" autocomplete="off" required />
-          <input id="slot-hostname" placeholder="Hostname" autocomplete="off" required />
-          <select id="slot-golden"></select>
-          <button type="submit">Create slot</button>
-        </form>
-        <ul id="slots" class="list"></ul>
-      </section>
-
-      <section class="panel">
-        <h2 id="mvm-title">Management VMs</h2>
-        <p id="mvm-hint" class="muted">Select a project to manage VMs.</p>
-        <form id="mvm-form" class="inline-form hidden">
-          <input id="mvm-name" placeholder="Name (dc01)" autocomplete="off" required />
-          <input id="mvm-iso" placeholder="Install ISO path (host, optional)" autocomplete="off" />
-          <input id="mvm-size" type="number" min="1" value="20" title="Disk GB" />
-          <label><input id="mvm-nat" type="checkbox" /> Internet (NAT)</label>
-          <button type="submit">Create VM</button>
-        </form>
-        <ul id="mvms" class="list"></ul>
-      </section>
-
-      <section class="panel" id="panel-section">
-        <h2 id="panel-title">Control Panel</h2>
-        <p id="panel-hint" class="muted">Select a project to view its VMs.</p>
-        <div id="bulk-bar" class="bulk-bar hidden">
-          <span id="bulk-count">0 selected</span>
-          <button data-bulk="start" type="button">Start</button>
-          <button data-bulk="shutdown" type="button">Shutdown</button>
-          <button data-bulk="reboot" type="button">Reboot</button>
-          <button data-bulk="cad" type="button">Ctrl+Alt+Del</button>
-          <button data-bulk="off" type="button" class="danger">Force off</button>
-        </div>
-        <div id="vm-grid" class="vm-grid"></div>
-      </section>
-
-      <section class="panel hidden" id="console-panel">
-        <h2 id="console-title">Console</h2>
-        <button id="console-close" type="button">Close console</button>
-        <div id="console-host" class="console-host"></div>
-      </section>
-
-      <section class="panel">
-        <h2 id="events-title">Events</h2>
-        <ul id="events" class="list"></ul>
-      </section>
-    </main>
-    <script src="/static/vnc-viewer.js"></script>
-    <script src="/static/app.js"></script>
+    <div id="root"></div>
   </body>
 </html>
