@@ -215,13 +215,13 @@ dist
 
 - [ ] **Step 7: Install dependencies**
 
-Run: `cd web && npm install`
+Run: `cd web && pnpm install`
 Expected: `node_modules/` created, no error exit code.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add web/package.json web/package-lock.json web/tsconfig*.json web/vite.config.ts web/index.html web/.gitignore
+git add web/package.json web/pnpm-lock.yaml web/tsconfig*.json web/vite.config.ts web/index.html web/.gitignore
 git commit -m "build: scaffold Vite + React + TS web project"
 ```
 
@@ -284,12 +284,12 @@ createRoot(document.getElementById("root")!).render(
 
 - [ ] **Step 5: Verify the build produces the committed bundle**
 
-Run: `cd web && npm run build`
+Run: `cd web && pnpm run build`
 Expected: PASS; files appear at `junior_sysadmin/static/index.html` and `junior_sysadmin/static/assets/*.js`. The built `index.html` references `/static/assets/…`.
 
 - [ ] **Step 6: Verify Vitest runs**
 
-Run: `cd web && npx vitest run`
+Run: `cd web && pnpm exec vitest run`
 Expected: "No test files found" (exit 0) — toolchain works.
 
 - [ ] **Step 7: Commit**
@@ -401,7 +401,7 @@ export interface PowerResult { id: string; ok: boolean; error?: string; }
 
 - [ ] **Step 2: Type-check**
 
-Run: `cd web && npx tsc -b`
+Run: `cd web && pnpm exec tsc -b`
 Expected: PASS (no errors).
 
 - [ ] **Step 3: Commit**
@@ -458,7 +458,7 @@ test("non-2xx throws ApiError with status", async () => {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd web && npx vitest run src/test/client.test.ts`
+Run: `cd web && pnpm exec vitest run src/test/client.test.ts`
 Expected: FAIL ("Cannot find module '../api/client'").
 
 - [ ] **Step 3: Create `web/src/api/client.ts`** (projects + goldens; extended in Task 6)
@@ -515,7 +515,7 @@ export const api = {
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `cd web && npx vitest run src/test/client.test.ts`
+Run: `cd web && pnpm exec vitest run src/test/client.test.ts`
 Expected: PASS (3 passed).
 
 - [ ] **Step 5: Commit**
@@ -563,7 +563,7 @@ test("managements.create posts ram/cpu/external_nic", async () => {
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run: `cd web && npx vitest run src/test/client.test.ts`
+Run: `cd web && pnpm exec vitest run src/test/client.test.ts`
 Expected: FAIL ("api.slots is undefined", etc.).
 
 - [ ] **Step 3: Extend `api` in `web/src/api/client.ts`** — add these keys to the exported `api` object
@@ -616,7 +616,7 @@ Expected: FAIL ("api.slots is undefined", etc.).
 
 - [ ] **Step 4: Run to verify they pass**
 
-Run: `cd web && npx vitest run src/test/client.test.ts`
+Run: `cd web && pnpm exec vitest run src/test/client.test.ts`
 Expected: PASS (6 passed).
 
 - [ ] **Step 5: Commit**
@@ -669,7 +669,7 @@ test("normMgmt keeps external_nic dict, hardware, current_parent, snapshots", ()
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd web && npx vitest run src/test/store.test.ts`
+Run: `cd web && pnpm exec vitest run src/test/store.test.ts`
 Expected: FAIL ("Cannot find module '../store/normalize'").
 
 - [ ] **Step 3: Create `web/src/store/normalize.ts`**
@@ -712,7 +712,7 @@ export function normEvent(raw: any): LabEvent {
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `cd web && npx vitest run src/test/store.test.ts`
+Run: `cd web && pnpm exec vitest run src/test/store.test.ts`
 Expected: PASS (3 passed).
 
 > Note: confirm field names against the real responses by running the backend
@@ -773,7 +773,7 @@ test("slotEdit calls api.slots.edit then refetches slots", async () => {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd web && npx vitest run src/test/store.test.ts`
+Run: `cd web && pnpm exec vitest run src/test/store.test.ts`
 Expected: FAIL ("Cannot find module '../store/useLab'").
 
 - [ ] **Step 3: Create `web/src/store/useLab.ts`**
@@ -954,8 +954,8 @@ export type LabStore = ReturnType<typeof useLab>;
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `cd web && npx vitest run src/test/store.test.ts`
-Expected: PASS (5 passed). Type-check: `npx tsc -b` → PASS.
+Run: `cd web && pnpm exec vitest run src/test/store.test.ts`
+Expected: PASS (5 passed). Type-check: `pnpm exec tsc -b` → PASS.
 
 - [ ] **Step 5: Commit**
 
@@ -1012,7 +1012,7 @@ never accidentally submit a form.
 
 - [ ] **Step 4: Type-check**
 
-Run: `cd web && npx tsc -b`
+Run: `cd web && pnpm exec tsc -b`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -1121,7 +1121,7 @@ export function Screenshot({ slug, kind, id, running, t, dim }:
 
 - [ ] **Step 4: Type-check**
 
-Run: `cd web && npx tsc -b`
+Run: `cd web && pnpm exec tsc -b`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -1151,7 +1151,7 @@ git commit -m "feat(web): view primitives, live Screenshot, VncConsole wrapper"
     `api.projects.create` via a small `projectCreate` added to the store **only if** you want
     it now; otherwise keep it disabled as in the prototype). Keep disabled for v1.
 
-- [ ] **Step 2: Type-check** — `cd web && npx tsc -b` → PASS.
+- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc -b` → PASS.
 
 - [ ] **Step 3: Commit**
 
@@ -1179,7 +1179,7 @@ git commit -m "feat(web): sidebar, project switcher, top bar"
     `vm.hardware`, `vm.cd`) — unchanged from the corrected prototype.
   - Export `ControlPanelView` as default of `ControlPanel.tsx`; `VmCard`/`Inspector` in their files.
 
-- [ ] **Step 2: Type-check** — `cd web && npx tsc -b` → PASS.
+- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc -b` → PASS.
 
 - [ ] **Step 3: Commit**
 
@@ -1203,7 +1203,7 @@ git commit -m "feat(web): control panel grid + inspector"
   - Power bar buttons call `L.power(action, L.consoleUid)`; **Force off** routed through confirm in Task 15.
   - Header VNC line: `VNC 127.0.0.1:${vm.vnc}` when running, else "not running".
 
-- [ ] **Step 2: Type-check** — `cd web && npx tsc -b` → PASS.
+- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc -b` → PASS.
 
 - [ ] **Step 3: Commit**
 
@@ -1285,7 +1285,7 @@ Run (two shells):
 # shell A — backend
 cd /home/trojo/fishtank/junior_sysadmin && python -m junior_sysadmin
 # shell B — dev server
-cd web && npm run dev
+cd web && pnpm run dev
 ```
 Open `http://127.0.0.1:5173`. Create a project, a golden, etc. Verify lists load, the grid
 shows screenshots when a VM runs, and the console connects. Expected: all six views render and
@@ -1340,7 +1340,7 @@ test("Toast renders bulk-power failures and dismisses", () => {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd web && npx vitest run src/test/safety.test.tsx`
+Run: `cd web && pnpm exec vitest run src/test/safety.test.tsx`
 Expected: FAIL (modules not found).
 
 - [ ] **Step 3: Create `web/src/ui/ConfirmDialog.tsx`**
@@ -1404,7 +1404,7 @@ export function Toast({ L, t }: { L: Pick<LabStore, "failures" | "dismissFailure
 
 - [ ] **Step 5: Run to verify it passes**
 
-Run: `cd web && npx vitest run src/test/safety.test.tsx`
+Run: `cd web && pnpm exec vitest run src/test/safety.test.tsx`
 Expected: PASS (2 passed).
 
 - [ ] **Step 6: Route destructive actions through `ConfirmDialog`**
@@ -1425,7 +1425,7 @@ onClick={() => setConfirm({ title: `Force off ${vm.name}?`, run: () => L.power("
 
 - [ ] **Step 7: Type-check + full web test run**
 
-Run: `cd web && npx tsc -b && npx vitest run`
+Run: `cd web && pnpm exec tsc -b && pnpm exec vitest run`
 Expected: PASS (all suites).
 
 - [ ] **Step 8: Commit**
@@ -1478,7 +1478,7 @@ Download IBM Plex Sans + IBM Plex Mono weights 400/500/600/700 (woff2) into
 
 - [ ] **Step 3: Build to confirm fonts are bundled/hashed**
 
-Run: `cd web && npm run build`
+Run: `cd web && pnpm run build`
 Expected: PASS; font files appear under `junior_sysadmin/static/assets/`.
 
 - [ ] **Step 4: Commit**
@@ -1509,7 +1509,7 @@ git rm junior_sysadmin/static/app.js junior_sysadmin/static/style.css
 
 - [ ] **Step 2: Rebuild the committed bundle**
 
-Run: `cd web && npm run build`
+Run: `cd web && pnpm run build`
 Expected: `junior_sysadmin/static/` contains only `index.html` + `assets/*` (no stray vanilla files).
 
 - [ ] **Step 3: Full backend test run**
@@ -1529,17 +1529,17 @@ The UI is a React + TypeScript app (Vite) in `web/`. The production build is com
 To work on the UI:
 
     cd web
-    npm install
-    npm run dev        # Vite dev server on http://127.0.0.1:5173, proxies /api to :8765
+    pnpm install
+    pnpm run dev        # Vite dev server on http://127.0.0.1:5173, proxies /api to :8765
 
 Run the backend separately (`python -m junior_sysadmin`). To ship UI changes, rebuild the
 committed bundle and commit it:
 
-    cd web && npm run build   # outputs to ../junior_sysadmin/static
+    cd web && pnpm run build   # outputs to ../junior_sysadmin/static
 ```
 
 - [ ] **Step 5: Add `web/README.md`** (one-paragraph orientation: source layout, that
-  `npm run build` regenerates the committed `junior_sysadmin/static/` bundle, and that
+  `pnpm run build` regenerates the committed `junior_sysadmin/static/` bundle, and that
   `api/client.ts` + `store/useLab.ts` are the only network-aware modules).
 
 - [ ] **Step 6: Commit**
@@ -1553,8 +1553,8 @@ git commit -m "feat: cut over to the Mission Control React UI"
 
 ## Final verification
 
-- [ ] `cd web && npx tsc -b && npx vitest run` → all green.
-- [ ] `cd web && npm run build` → committed bundle regenerated, no stray vanilla files.
+- [ ] `cd web && pnpm exec tsc -b && pnpm exec vitest run` → all green.
+- [ ] `cd web && pnpm run build` → committed bundle regenerated, no stray vanilla files.
 - [ ] `python -m pytest -q` → green, incl. static-serving test.
 - [ ] Manual: `python -m junior_sysadmin`, open `http://127.0.0.1:8765` (the **committed
   build**, not the dev server). Walk all six views: create/start/stop/console/snapshot/edit;
