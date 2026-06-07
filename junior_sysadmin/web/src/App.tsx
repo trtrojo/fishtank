@@ -8,6 +8,7 @@ import { GoldensView } from "./views/Goldens";
 import { SlotsView } from "./views/Slots";
 import { ManagementView } from "./views/Management";
 import { EventsView } from "./views/Events";
+import { IsosView } from "./views/Isos";
 import { Toast } from "./ui/Toast";
 
 export default function App() {
@@ -18,6 +19,7 @@ export default function App() {
     L.view === "goldens" ? GoldensView :
     L.view === "slots" ? SlotsView :
     L.view === "mgmt" ? ManagementView :
+    L.view === "isos" ? IsosView :
     L.view === "events" ? EventsView : ControlPanelView;
   return (
     <div style={{ display: "flex", height: "100vh", overflow: "hidden", background: t.app, color: t.txt }}>

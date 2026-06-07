@@ -8,6 +8,7 @@ const NAV: [string, string, boolean][] = [
   ["goldens", "Goldens", true],
   ["slots", "Slots", true],
   ["mgmt", "Management VMs", true],
+  ["isos", "ISOs", true],
   ["events", "Events", false],
 ];
 
@@ -31,6 +32,7 @@ export function Sidebar({ L, t }: { L: LabStore; t: Tokens }) {
     goldens: lab.goldens.length,
     slots: lab.slots.length,
     mgmt: lab.mvms.length,
+    isos: L.isos.length,
   };
 
   const curView = L.view === "console" ? "overview" : L.view;
