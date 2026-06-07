@@ -120,6 +120,14 @@ class QemuRuntime:
             return False
         except PermissionError:
             return True
+        # A zombie passes os.kill(pid, 0) but is functionally dead.
+        try:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+            for line in status.splitlines():
+                if line.startswith("State:") and "(zombie)" in line:
+                    return False
+        except (FileNotFoundError, ProcessLookupError):
+            return False
         return True
 
     def process_cmdline(self, pid: int) -> list[str] | None:
