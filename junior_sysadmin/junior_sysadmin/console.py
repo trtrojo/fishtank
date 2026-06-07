@@ -263,5 +263,5 @@ def make_console_router(config: Config, runtime: Runtime,
 
     _register("goldens", _golden_name)
     _register("slots", _slot_name)
-    _register("management", _mvm_name)
+    _register("managements", _mvm_name)
     return router

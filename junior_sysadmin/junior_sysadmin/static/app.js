@@ -265,21 +265,21 @@ document.getElementById("slot-form").addEventListener("submit", async (ev) => {
 
 // --- management VMs ---
 const mvmApi = {
-  list: (slug) => fetch(`/api/projects/${slug}/management`).then((r) => r.json()),
+  list: (slug) => fetch(`/api/projects/${slug}/managements`).then((r) => r.json()),
   create: (slug, body) =>
-    fetch(`/api/projects/${slug}/management`, {
+    fetch(`/api/projects/${slug}/managements`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
-  start: (slug, mid) => fetch(`/api/projects/${slug}/management/${mid}/start`, { method: "POST" }),
+  start: (slug, mid) => fetch(`/api/projects/${slug}/managements/${mid}/start`, { method: "POST" }),
   stop: (slug, mid) =>
-    fetch(`/api/projects/${slug}/management/${mid}/stop`, {
+    fetch(`/api/projects/${slug}/managements/${mid}/stop`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ force: true }),
     }),
-  remove: (slug, mid) => fetch(`/api/projects/${slug}/management/${mid}`, { method: "DELETE" }),
+  remove: (slug, mid) => fetch(`/api/projects/${slug}/managements/${mid}`, { method: "DELETE" }),
 };
 
 async function refreshMvms() {
@@ -301,7 +301,7 @@ async function refreshMvms() {
     };
     if (m.running) {
       actions.append(mk("Stop", async () => { await mvmApi.stop(selectedSlug, m.id); refreshMvms(); }));
-      actions.append(mk("Console", () => openConsole(selectedSlug, "management", m.id, m.name)));
+      actions.append(mk("Console", () => openConsole(selectedSlug, "managements", m.id, m.name)));
     } else {
       actions.append(mk("Start", async () => { await mvmApi.start(selectedSlug, m.id); refreshMvms(); }));
       actions.append(mk("Delete", async () => {

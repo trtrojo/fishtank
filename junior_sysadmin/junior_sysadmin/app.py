@@ -397,7 +397,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
                 results.append({"id": vid, "ok": False, "error": str(exc)})
         return {"results": results}
 
-    @app.get("/api/projects/{slug}/management")
+    @app.get("/api/projects/{slug}/managements")
     def list_mvms(slug: str) -> list[dict]:
         try:
             projects.get_project(config.workspace_root, slug)
@@ -407,7 +407,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
         return [management.mvm_status(config.workspace_root, slug, d["id"], runtime)
                 for d in lab.management_vms]
 
-    @app.post("/api/projects/{slug}/management", status_code=201)
+    @app.post("/api/projects/{slug}/managements", status_code=201)
     def create_mvm(slug: str, body: CreateMvm) -> dict:
         try:
             m = management.create_mvm(
@@ -423,7 +423,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
             raise HTTPException(status_code=400, detail=str(exc))
         return m.to_dict()
 
-    @app.get("/api/projects/{slug}/management/{mid}")
+    @app.get("/api/projects/{slug}/managements/{mid}")
     def get_mvm(slug: str, mid: str) -> dict:
         try:
             return management.mvm_status(config.workspace_root, slug, mid, runtime)
@@ -432,7 +432,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
         except management.MgmtNotFoundError:
             raise HTTPException(status_code=404, detail="management VM not found")
 
-    @app.patch("/api/projects/{slug}/management/{mid}")
+    @app.patch("/api/projects/{slug}/managements/{mid}")
     def edit_mvm(slug: str, mid: str, body: EditMvm) -> dict:
         fields = body.model_dump(exclude_unset=True)
         kw = {}
@@ -450,7 +450,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
             raise HTTPException(status_code=404, detail="management VM not found")
         return m.to_dict()
 
-    @app.delete("/api/projects/{slug}/management/{mid}", status_code=204)
+    @app.delete("/api/projects/{slug}/managements/{mid}", status_code=204)
     def delete_mvm(slug: str, mid: str) -> None:
         try:
             management.delete_mvm(config.workspace_root, slug, mid, index, runtime)
@@ -462,7 +462,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
             raise HTTPException(status_code=409, detail=str(exc))
         console.close(mid)
 
-    @app.post("/api/projects/{slug}/management/{mid}/start")
+    @app.post("/api/projects/{slug}/managements/{mid}/start")
     def start_mvm(slug: str, mid: str) -> dict:
         try:
             return management.start_mvm(config.workspace_root, slug, mid, index, runtime)
@@ -471,7 +471,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
         except management.MgmtNotFoundError:
             raise HTTPException(status_code=404, detail="management VM not found")
 
-    @app.post("/api/projects/{slug}/management/{mid}/stop")
+    @app.post("/api/projects/{slug}/managements/{mid}/stop")
     def stop_mvm(slug: str, mid: str, body: StopMvm) -> dict:
         try:
             management.stop_mvm(config.workspace_root, slug, mid, index, runtime,

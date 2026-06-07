@@ -16,20 +16,20 @@ def ctx(tmp_path):
     iso = tmp_path / "win2003.iso"; iso.write_text("iso")
     client = TestClient(create_app(cfg, runtime=rt, console=console))
     client.post("/api/projects", json={"name": "Corp Lab"})
-    mid = client.post("/api/projects/corp-lab/management",
+    mid = client.post("/api/projects/corp-lab/managements",
                       json={"name": "dc01", "install_iso": str(iso)}).json()["id"]
-    client.post(f"/api/projects/corp-lab/management/{mid}/start")
+    client.post(f"/api/projects/corp-lab/managements/{mid}/start")
     return client, console, mid
 
 
 def test_management_console_meta(ctx):
     client, console, mid = ctx
-    r = client.get(f"/api/projects/corp-lab/management/{mid}/console")
+    r = client.get(f"/api/projects/corp-lab/managements/{mid}/console")
     assert r.status_code == 200
     assert r.json()["id"] == mid and r.json()["name"] == "dc01"
 
 
 def test_management_console_screenshot(ctx):
     client, console, mid = ctx
-    r = client.get(f"/api/projects/corp-lab/management/{mid}/console/screenshot")
+    r = client.get(f"/api/projects/corp-lab/managements/{mid}/console/screenshot")
     assert r.status_code == 200 and r.content.startswith(b"\xff\xd8")
