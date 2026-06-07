@@ -67,3 +67,59 @@ class FakeRuntime:
     # test helper: simulate the process dying out from under us
     def kill(self, pid: int) -> None:
         self.alive.discard(pid)
+
+
+class FakeVNCClient:
+    """In-memory stand-in for vnc.client.VNCClient for console tests."""
+
+    def __init__(self) -> None:
+        self.host = None
+        self.port = None
+        self.width = 1024
+        self.height = 768
+        self.server_name = "fake"
+        self.version = 0
+        self._connected = False
+        self.status = "disconnected"
+        self.keys: list[tuple[int, bool]] = []
+        self.pointers: list[tuple[int, int, int]] = []
+        self.disconnected = False
+
+    # connection
+    def start_with_retry(self, host, port, password=None, **kw) -> None:
+        self.host, self.port = host, port
+        self._connected = True
+        self.status = "connected"
+
+    def connect(self, host, port=5900, password=None, **kw) -> None:
+        self.start_with_retry(host, port, password)
+
+    def disconnect(self) -> None:
+        self._connected = False
+        self.disconnected = True
+        self.status = "disconnected"
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    @property
+    def alive(self) -> bool:
+        return self._connected
+
+    # frames
+    def bump(self) -> None:
+        self.version += 1
+
+    def get_jpeg(self, quality=75):
+        return b"\xff\xd8fakejpeg\xff\xd9", self.version
+
+    def get_png(self):
+        return b"\x89PNGfake", self.version
+
+    # input
+    def send_key(self, keysym, down=True) -> None:
+        self.keys.append((keysym, down))
+
+    def send_pointer(self, x, y, buttons=0) -> None:
+        self.pointers.append((x, y, buttons))
