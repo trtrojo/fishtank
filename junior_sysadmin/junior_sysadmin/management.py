@@ -244,3 +244,25 @@ def snapshot_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
     _emit(root, slug, index, mvm_id, "mvm.snapshot",
           f"Snapshot '{label}' of {m.name}", affected=[snap_rel], now=now_iso)
     return snap
+
+
+def restore_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
+                runtime: Runtime, snapshot_id: str,
+                now_iso: str | None = None) -> ManagementVM:
+    """Discard the current writable overlay and re-create it over `snapshot_id`,
+    branching the tree. Requires the VM stopped."""
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    s = _find_snapshot(m, snapshot_id)
+    if sessions.is_running(root, mvm_id, runtime):
+        raise MgmtStateError("stop the management VM before restoring")
+    active_abs = root / m.active_disk
+    active_abs.unlink(missing_ok=True)
+    backing_rel = os.path.relpath(root / s.disk, active_abs.parent)
+    runtime.create_overlay(active_abs, Path(backing_rel))
+    m.current_parent = snapshot_id
+    _save(root, lab, mvms)
+    _emit(root, slug, index, mvm_id, "mvm.restore",
+          f"Restored {m.name} to snapshot '{s.label}'",
+          severity="warning", affected=[m.active_disk], now=now_iso)
+    return m

@@ -49,3 +49,33 @@ def test_snapshot_requires_stopped(env):
     management.start_mvm(workspace, "corp-lab", m.id, idx, rt)
     with pytest.raises(management.MgmtStateError):
         management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="x")
+
+
+def test_restore_rebases_active_to_snapshot_and_branches(env):
+    workspace, idx, rt, m = env
+    root = workspace / "projects" / "corp-lab"
+    a = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="a")
+    b = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="b")
+    out = management.restore_mvm(workspace, "corp-lab", m.id, idx, rt, a.id,
+                                 now_iso="2026-06-07T01:00:00Z")
+    assert out.current_parent == a.id
+    # active now overlays A again (relative backing), branching off A
+    assert rt.disks[str(root / m.active_disk)]["backing"] == f"{a.id}.qcow2"
+    # both snapshots preserved (B kept as a separate branch)
+    st = management.mvm_status(workspace, "corp-lab", m.id, rt)
+    assert {s["id"] for s in st["snapshots"]} == {a.id, b.id}
+    assert any(e["operation"] == "mvm.restore" for e in idx.list_events())
+
+
+def test_restore_unknown_snapshot_raises_not_found(env):
+    workspace, idx, rt, m = env
+    with pytest.raises(management.MgmtNotFoundError):
+        management.restore_mvm(workspace, "corp-lab", m.id, idx, rt, "snp_nope")
+
+
+def test_restore_requires_stopped(env):
+    workspace, idx, rt, m = env
+    a = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="a")
+    management.start_mvm(workspace, "corp-lab", m.id, idx, rt)
+    with pytest.raises(management.MgmtStateError):
+        management.restore_mvm(workspace, "corp-lab", m.id, idx, rt, a.id)
