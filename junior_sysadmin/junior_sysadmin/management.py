@@ -148,3 +148,65 @@ def delete_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
     _emit(root, slug, index, mvm_id, "mvm.delete",
           f"Deleted management VM {m.name}", severity="warning",
           affected=[f"management/{m.name}"], now=now_iso)
+
+
+def _launch_spec(root: Path, slug: str, m: ManagementVM) -> LaunchSpec:
+    ext = "user" if (m.external_nic and m.external_nic.get("mode") == "user") else None
+    cd = str((root / m.cd).resolve()) if m.cd else None
+    return LaunchSpec(
+        name=f"junior:{m.id}",
+        disk=str((root / m.active_disk).resolve()),
+        vnc_display=0, qmp_path="",
+        disk_bus=m.qemu.disk_bus, nic_model=m.qemu.nic_model,
+        ram_mb=m.hardware.ram_mb, cpu=m.hardware.cpu,
+        cd_iso=cd, mac=m.inner_nic_mac,
+        inner_mcast=network.mcast_address(slug), inner_port=network.mcast_port(slug),
+        external_nic=ext, extra_args=list(m.qemu.extra_args),
+    )
+
+
+def start_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
+              runtime: Runtime, now_iso: str | None = None) -> dict:
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    existing = sessions.read_session(root, mvm_id)
+    if existing and sessions.is_running(root, mvm_id, runtime):
+        return existing
+    spec = _launch_spec(root, lab.project.slug, m)
+    session = sessions.start_session(root, mvm_id, spec, runtime)
+    _emit(root, slug, index, mvm_id, "mvm.start",
+          f"Started management VM {m.name} (VNC 127.0.0.1:{session['vnc_port']})",
+          now=now_iso)
+    return session
+
+
+def stop_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
+             runtime: Runtime, force: bool = False,
+             now_iso: str | None = None) -> None:
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    sessions.stop_session(root, mvm_id, runtime, force=force)   # never deletes the disk
+    _emit(root, slug, index, mvm_id, "mvm.stop",
+          f"Stopped management VM {m.name} (force={force})",
+          severity="warning" if force else "info", now=now_iso)
+
+
+def mvm_status(workspace_root: Path, slug: str, mvm_id: str,
+               runtime: Runtime) -> dict:
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    running = sessions.is_running(root, mvm_id, runtime)
+    session = sessions.read_session(root, mvm_id) if running else None
+    return {**m.to_dict(), "running": running, "session": session}
+
+
+def reconcile_all(workspace_root: Path, runtime: Runtime) -> None:
+    """Reconcile every management VM's runtime session across all labs."""
+    projects_dir = Path(workspace_root) / "projects"
+    if not projects_dir.exists():
+        return
+    for lab_json in sorted(projects_dir.glob("*/lab.json")):
+        root = lab_json.parent
+        lab = read_lab(root)
+        for d in lab.management_vms:
+            sessions.reconcile(root, d["id"], runtime)
