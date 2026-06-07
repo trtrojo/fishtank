@@ -9,6 +9,7 @@ run file). Loopback, no auth (v1); free-for-all input.
 from __future__ import annotations
 
 import threading
+import time
 from typing import Callable
 
 from .vnc.client import VNCClient
@@ -48,3 +49,27 @@ class ConsoleManager:
             self._clients.clear()
         for c in clients:
             c.disconnect()
+
+
+BUTTON_MAP = {"left": 1, "middle": 2, "right": 4}
+
+
+def type_string(client, text: str, delay: float = 0.01) -> None:
+    """Send a string as a sequence of key press/release events (keysym=ord)."""
+    for ch in text:
+        keysym = ord(ch)
+        client.send_key(keysym, True)
+        client.send_key(keysym, False)
+        if delay:
+            time.sleep(delay)
+
+
+def send_click(client, x: int, y: int, button: str = "left",
+               delay: float = 0.05) -> None:
+    """Move to (x,y), press the button, then release."""
+    mask = BUTTON_MAP.get(button, 1)
+    client.send_pointer(x, y, 0)
+    client.send_pointer(x, y, mask)
+    if delay:
+        time.sleep(delay)
+    client.send_pointer(x, y, 0)
