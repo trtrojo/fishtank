@@ -132,6 +132,11 @@ def _slot_name(config: Config, runtime: Runtime, slug: str, vm_id: str) -> str:
     return slots.slot_status(config.workspace_root, slug, vm_id, runtime)["name"]
 
 
+def _mvm_name(config: Config, runtime: Runtime, slug: str, vm_id: str) -> str:
+    from . import management
+    return management.mvm_status(config.workspace_root, slug, vm_id, runtime)["name"]
+
+
 def make_console_router(config: Config, runtime: Runtime,
                         console: "ConsoleManager") -> APIRouter:
     router = APIRouter()
@@ -258,4 +263,5 @@ def make_console_router(config: Config, runtime: Runtime,
 
     _register("goldens", _golden_name)
     _register("slots", _slot_name)
+    _register("management", _mvm_name)
     return router

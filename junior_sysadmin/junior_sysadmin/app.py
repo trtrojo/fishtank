@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import goldens, power, projects, slots
+from . import goldens, management, power, projects, slots
 from .config import Config
 from .console import ConsoleManager, make_console_router
 from .index import Index
@@ -63,6 +63,25 @@ class StopSlot(BaseModel):
     force: bool = False
 
 
+class CreateMvm(BaseModel):
+    name: str
+    install_iso: str | None = None
+    disk_size_gb: int = 20
+    ram_mb: int = 1024
+    cpu: int = 1
+    external_nic: dict | None = None
+
+
+class EditMvm(BaseModel):
+    external_nic: dict | None = None
+    cd: str | None = None
+    hardware: dict | None = None
+
+
+class StopMvm(BaseModel):
+    force: bool = False
+
+
 class PowerRequest(BaseModel):
     action: str
     vms: list[dict]          # [{"id": str, "kind": "golden"|"slot"}]
@@ -78,6 +97,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
     index.rebuild(config.workspace_root)
     goldens.reconcile_all(config.workspace_root, runtime, index)
     slots.reconcile_all(config.workspace_root, runtime)
+    management.reconcile_all(config.workspace_root, runtime)
     app.state.config = config
     app.state.index = index
     app.state.runtime = runtime
@@ -331,6 +351,12 @@ def create_app(config: Config, runtime: Runtime | None = None,
             vms.append({"kind": "slot", "id": d["id"], "name": st["name"],
                         "state": st["state"], "running": st["running"],
                         "vnc_port": (st["session"] or {}).get("vnc_port")})
+        for d in lab.management_vms:
+            st = management.mvm_status(config.workspace_root, slug, d["id"], runtime)
+            vms.append({"kind": "management", "id": d["id"], "name": st["name"],
+                        "state": "running" if st["running"] else "stopped",
+                        "running": st["running"],
+                        "vnc_port": (st["session"] or {}).get("vnc_port")})
         return vms
 
     @app.post("/api/projects/{slug}/power")
@@ -355,6 +381,9 @@ def create_app(config: Config, runtime: Runtime | None = None,
                     elif kind == "slot":
                         slots.start_slot(config.workspace_root, slug, vid,
                                          index, runtime)
+                    elif kind == "management":
+                        management.start_mvm(config.workspace_root, slug, vid,
+                                             index, runtime)
                     else:
                         raise ValueError(f"cannot start kind {kind!r}")
                 else:
@@ -367,6 +396,92 @@ def create_app(config: Config, runtime: Runtime | None = None,
             except Exception as exc:
                 results.append({"id": vid, "ok": False, "error": str(exc)})
         return {"results": results}
+
+    @app.get("/api/projects/{slug}/management")
+    def list_mvms(slug: str) -> list[dict]:
+        try:
+            projects.get_project(config.workspace_root, slug)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        lab = read_lab(config.workspace_root / "projects" / slug)
+        return [management.mvm_status(config.workspace_root, slug, d["id"], runtime)
+                for d in lab.management_vms]
+
+    @app.post("/api/projects/{slug}/management", status_code=201)
+    def create_mvm(slug: str, body: CreateMvm) -> dict:
+        try:
+            m = management.create_mvm(
+                config.workspace_root, slug, body.name, index, runtime,
+                install_iso=Path(body.install_iso) if body.install_iso else None,
+                disk_size_gb=body.disk_size_gb, ram_mb=body.ram_mb, cpu=body.cpu,
+                external_nic=body.external_nic)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtExistsError:
+            raise HTTPException(status_code=409, detail="management VM name exists")
+        except management.MgmtError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return m.to_dict()
+
+    @app.get("/api/projects/{slug}/management/{mid}")
+    def get_mvm(slug: str, mid: str) -> dict:
+        try:
+            return management.mvm_status(config.workspace_root, slug, mid, runtime)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="management VM not found")
+
+    @app.patch("/api/projects/{slug}/management/{mid}")
+    def edit_mvm(slug: str, mid: str, body: EditMvm) -> dict:
+        fields = body.model_dump(exclude_unset=True)
+        kw = {}
+        if "external_nic" in fields:
+            kw["external_nic"] = fields["external_nic"]
+        if "cd" in fields:
+            kw["cd"] = fields["cd"]
+        if "hardware" in fields:
+            kw["hardware"] = fields["hardware"]
+        try:
+            m = management.edit_mvm(config.workspace_root, slug, mid, index, **kw)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="management VM not found")
+        return m.to_dict()
+
+    @app.delete("/api/projects/{slug}/management/{mid}", status_code=204)
+    def delete_mvm(slug: str, mid: str) -> None:
+        try:
+            management.delete_mvm(config.workspace_root, slug, mid, index, runtime)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="management VM not found")
+        except management.MgmtStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        console.close(mid)
+
+    @app.post("/api/projects/{slug}/management/{mid}/start")
+    def start_mvm(slug: str, mid: str) -> dict:
+        try:
+            return management.start_mvm(config.workspace_root, slug, mid, index, runtime)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="management VM not found")
+
+    @app.post("/api/projects/{slug}/management/{mid}/stop")
+    def stop_mvm(slug: str, mid: str, body: StopMvm) -> dict:
+        try:
+            management.stop_mvm(config.workspace_root, slug, mid, index, runtime,
+                                force=body.force)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="management VM not found")
+        console.close(mid)
+        return {"stopped": True}
 
     @app.get("/")
     def root() -> FileResponse:
