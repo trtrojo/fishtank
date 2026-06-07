@@ -5,6 +5,7 @@ import type { Lab, Theme, ViewKind } from "../api/types";
 
 const POLL_MS = 3000;
 const EMPTY: Lab = { goldens: [], slots: [], mvms: [], events: [] };
+const VERBS: Record<string, string> = { start: "STARTING", shutdown: "STOPPING", reboot: "REBOOTING", pause: "PAUSING", resume: "RESUMING" };
 const splitUid = (uid: string) => { const [kind, id] = uid.split(":"); return { kind: kind as ViewKind, id }; };
 
 export interface Failure { id: string; error: string; }
@@ -76,8 +77,6 @@ export function useLab() {
     return coll.find((x) => x.id === id);
   }, [lab]);
 
-  const VERBS: Record<string, string> = { start: "STARTING", shutdown: "STOPPING",
-    reboot: "REBOOTING", pause: "PAUSING", resume: "RESUMING" };
   const power = useCallback(async (action: string, uids: string | string[]) => {
     const list = Array.isArray(uids) ? uids : [uids];
     if (VERBS[action]) {
@@ -106,7 +105,7 @@ export function useLab() {
   return {
     theme, setTheme: setThemeState, activeSlug, projects, lab, error, loading, failures,
     dismissFailures: () => setFailures([]),
-    switchProject: (slug: string) => { setActiveSlug(slug); setSelected([]); setInspectUid(null); setConsoleUid(null); setView("overview"); },
+    switchProject: (slug: string) => { transitions.current.clear(); setActiveSlug(slug); setSelected([]); setInspectUid(null); setConsoleUid(null); setView("overview"); },
     view, setView, consoleUid,
     openConsole: (uid: string) => { setConsoleUid(uid); setInspectUid(uid); setView("console"); },
     closeConsole: () => { setConsoleUid(null); setView("overview"); },
