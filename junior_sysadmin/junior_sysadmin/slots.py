@@ -224,3 +224,99 @@ def undeploy_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
           f"Undeployed slot {s.name} (identity preserved)", severity="warning",
           affected=[f"slots/{s.name}"], now=now_iso)
     return s
+
+
+def _launch_spec(root: Path, slug: str, s: Slot, golden: Golden) -> LaunchSpec:
+    lc = s.launch_config
+    ram = lc.ram_mb if lc.ram_mb is not None else golden.hardware.ram_mb
+    cpu = lc.cpu if lc.cpu is not None else golden.hardware.cpu
+    # NOTE: LaunchConfig.display is intentionally not applied yet — build_qemu_argv
+    # hard-codes "-vga std"; honoring a per-slot display is deferred to a later milestone.
+    floppy = None
+    cds = []
+    if s.deploy and s.deploy.answer_built:
+        built = str((root / s.deploy.answer_built).resolve())
+        if s.deploy.answer_built.endswith(".img"):
+            floppy = built
+        else:
+            cds.append({"file": built, "id": "answercd"})
+    if lc.cd:
+        cds.append({"file": str((root / lc.cd).resolve()), "id": "launchcd"})
+    return LaunchSpec(
+        name=f"junior:{s.id}",
+        disk=str((root / s.deploy.overlay).resolve()),
+        vnc_display=0, qmp_path="",
+        disk_bus=golden.qemu.disk_bus, nic_model=golden.qemu.nic_model,
+        ram_mb=ram, cpu=cpu,
+        mac=s.identity.mac,
+        inner_mcast=network.mcast_address(slug), inner_port=network.mcast_port(slug),
+        floppy=floppy, cds=cds, extra_args=list(golden.qemu.extra_args),
+    )
+
+
+def start_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
+               runtime: Runtime, now_iso: str | None = None) -> dict:
+    root, lab, slot_list = _load(workspace_root, slug)
+    s = _find(slot_list, slot_id)
+    if s.state != DEPLOYED or s.deploy is None:
+        raise SlotStateError("slot must be deployed before start")
+    existing = sessions.read_session(root, slot_id)
+    if existing and sessions.is_running(root, slot_id, runtime):
+        return existing
+    golden = _golden(lab, s.golden_id)
+    spec = _launch_spec(root, lab.project.slug, s, golden)
+    session = sessions.start_session(root, slot_id, spec, runtime)
+    if not s.deploy.first_boot_done:
+        s.deploy.first_boot_done = True
+        _save(root, lab, slot_list)
+    _emit(root, slug, index, slot_id, "slot.start",
+          f"Started slot {s.name} (VNC 127.0.0.1:{session['vnc_port']})",
+          now=now_iso)
+    return session
+
+
+def stop_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
+              runtime: Runtime, force: bool = False,
+              now_iso: str | None = None) -> None:
+    root, lab, slot_list = _load(workspace_root, slug)
+    s = _find(slot_list, slot_id)
+    sessions.stop_session(root, slot_id, runtime, force=force)
+    _emit(root, slug, index, slot_id, "slot.stop",
+          f"Stopped slot {s.name} (force={force})",
+          severity="warning" if force else "info", now=now_iso)
+
+
+def slot_status(workspace_root: Path, slug: str, slot_id: str,
+                runtime: Runtime) -> dict:
+    root, lab, slot_list = _load(workspace_root, slug)
+    s = _find(slot_list, slot_id)
+    running = sessions.is_running(root, slot_id, runtime)
+    session = sessions.read_session(root, slot_id) if running else None
+    return {**s.to_dict(), "running": running, "session": session}
+
+
+def reset_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
+               runtime: Runtime, now_iso: str | None = None) -> Slot:
+    root, lab, slot_list = _load(workspace_root, slug)
+    s = _find(slot_list, slot_id)
+    if s.state != DEPLOYED or s.deploy is None:
+        raise SlotStateError("only a deployed slot can be reset")
+    if sessions.is_running(root, slot_id, runtime):
+        raise SlotStateError("stop the slot before resetting")
+    golden = _golden(lab, s.golden_id)
+    overlay_abs = root / s.deploy.overlay
+    overlay_abs.unlink(missing_ok=True)
+    backing_rel = os.path.relpath(root / golden.disk, overlay_abs.parent)
+    runtime.create_overlay(overlay_abs, Path(backing_rel))
+    if s.identity.answer_media is not None and s.deploy.answer_built:
+        am = s.identity.answer_media
+        data = answer_media.build_media(am.files, am.mount_format,
+                                        _subst_vars(s, lab.project.slug, golden))
+        (root / s.deploy.answer_built).parent.mkdir(parents=True, exist_ok=True)
+        (root / s.deploy.answer_built).write_bytes(data)
+    s.deploy.first_boot_done = False
+    _save(root, lab, slot_list)
+    _emit(root, slug, index, slot_id, "slot.reset",
+          f"Reset slot {s.name} (disk rebuilt, identity preserved)",
+          severity="warning", affected=[s.deploy.overlay], now=now_iso)
+    return s
