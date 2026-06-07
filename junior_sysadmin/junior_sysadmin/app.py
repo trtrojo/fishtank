@@ -320,7 +320,7 @@ def create_app(config: Config, runtime: Runtime | None = None,
         lab = read_lab(config.workspace_root / "projects" / slug)
         vms: list[dict] = []
         for d in lab.goldens:
-            if not d.get("builder"):          # only draft builders are runnable VMs
+            if not d.get("builder"):          # ready goldens are sealed, not VMs; draft goldens (with a builder) appear here
                 continue
             st = goldens.golden_status(config.workspace_root, slug, d["id"], runtime)
             vms.append({"kind": "golden", "id": d["id"], "name": st["name"],

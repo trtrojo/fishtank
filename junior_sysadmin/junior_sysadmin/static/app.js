@@ -272,6 +272,8 @@ function openConsole(slug, kind, id, name) {
 }
 
 function closeConsole() {
+  const fcb = document.getElementById("focus-control-bar");
+  if (fcb) fcb.remove();
   if (activeViewer) { activeViewer.destroy(); activeViewer = null; }
   document.getElementById("console-panel").classList.add("hidden");
 }
@@ -289,6 +291,14 @@ const vmApi = {
     }).then((r) => r.json()),
 };
 
+function _reportPower(res) {
+  const failed = (res && res.results || []).filter((x) => !x.ok);
+  if (failed.length) {
+    alert("Power action failed:\n" +
+          failed.map((f) => `${f.id}: ${f.error}`).join("\n"));
+  }
+}
+
 const selectedVms = new Map();   // id -> {id, kind}
 let panelTimer = null;
 
@@ -301,6 +311,10 @@ function _bulkBar() {
 async function refreshPanel() {
   if (!selectedSlug) return;
   const vms = await vmApi.list(selectedSlug);
+  if (!Array.isArray(vms)) {            // project gone / error -> stop polling
+    if (panelTimer) { clearInterval(panelTimer); panelTimer = null; }
+    return;
+  }
   const grid = document.getElementById("vm-grid");
   grid.innerHTML = "";
   for (const vm of vms) {
@@ -356,7 +370,8 @@ function renderControlBar(vm) {
     if (danger) b.className = "danger";
     b.onclick = async () => {
       if (danger && !confirm(`${label} ${vm.name}?`)) return;
-      await vmApi.power(selectedSlug, action, [{ id: vm.id, kind: vm.kind }]);
+      const res = await vmApi.power(selectedSlug, action, [{ id: vm.id, kind: vm.kind }]);
+      _reportPower(res);
       refreshPanel();
     };
     return b;
@@ -374,7 +389,8 @@ document.getElementById("bulk-bar").addEventListener("click", async (ev) => {
   if (!action) return;
   if (action === "off" && !confirm(`Force off ${selectedVms.size} VM(s)?`)) return;
   const vms = [...selectedVms.values()];
-  await vmApi.power(selectedSlug, action, vms);
+  const res = await vmApi.power(selectedSlug, action, vms);
+  _reportPower(res);
   refreshPanel();
 });
 
