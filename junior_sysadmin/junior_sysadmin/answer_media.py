@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import struct
+from io import BytesIO
 
 # The initial substitution variable set (PLAN.md: Answer Media).
 SUBSTITUTION_VARS = ("hostname", "mac", "slot", "index", "project", "golden")
@@ -176,3 +177,35 @@ def read_floppy(image: bytes) -> dict[str, bytes]:
             c = _get_fat12(fat, c)
         files[fname.lower()] = bytes(data[:size])
     return files
+
+
+# ── ISO 9660 + Joliet ───────────────────────────────────────────────
+def build_iso(files: list[tuple[str, bytes]], volume_id: str = "ANSWER") -> bytes:
+    """Build an ISO9660+Joliet image containing `files` [(name, bytes)] at the
+    root. Joliet preserves the real (lowercase/long) filenames."""
+    import pycdlib
+    iso = pycdlib.PyCdlib()
+    iso.new(interchange_level=3, joliet=3, vol_ident=volume_id)
+    try:
+        for name, content in files:
+            iso_path = "/" + name.upper() + ";1"         # ISO9660 identifier
+            iso.add_fp(BytesIO(content), len(content), iso_path,
+                       joliet_path="/" + name)
+        out = BytesIO()
+        iso.write_fp(out)
+    finally:
+        iso.close()
+    return out.getvalue()
+
+
+def read_iso_file(image: bytes, joliet_path: str) -> bytes:
+    """Extract one file from an ISO by its Joliet path (e.g. '/sysprep.inf')."""
+    import pycdlib
+    iso = pycdlib.PyCdlib()
+    iso.open_fp(BytesIO(image))
+    try:
+        out = BytesIO()
+        iso.get_file_from_iso_fp(out, joliet_path=joliet_path)
+    finally:
+        iso.close()
+    return out.getvalue()
