@@ -93,7 +93,7 @@ tests/test_static_serving.py      NEW pytest: GET / serves built index
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run"
   },
@@ -115,7 +115,11 @@ tests/test_static_serving.py      NEW pytest: GET / serves built index
 }
 ```
 
-- [ ] **Step 2: Create `web/tsconfig.json`**
+- [ ] **Step 2: Create `web/tsconfig.json`** (single config — NO project references)
+
+> Project references (`tsc -b`) are incompatible with `noEmit` on TS 5.9.x (error TS6310:
+> "Referenced project may not disable emit"). Use one non-composite tsconfig that type-checks
+> `src` + `vite.config.ts`, and a plain `tsc --noEmit` in the build script (see package.json).
 
 ```json
 {
@@ -136,27 +140,11 @@ tests/test_static_serving.py      NEW pytest: GET / serves built index
     "noFallthroughCasesInSwitch": true,
     "allowJs": true
   },
-  "include": ["src"],
-  "references": [{ "path": "./tsconfig.node.json" }]
+  "include": ["src", "vite.config.ts"]
 }
 ```
 
-- [ ] **Step 3: Create `web/tsconfig.node.json`**
-
-```json
-{
-  "compilerOptions": {
-    "composite": true,
-    "skipLibCheck": true,
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "allowSyntheticDefaultImports": true,
-    "strict": true,
-    "noEmit": true
-  },
-  "include": ["vite.config.ts"]
-}
-```
+- [ ] **Step 3: (removed — no `tsconfig.node.json`; the single config above covers `vite.config.ts`)**
 
 - [ ] **Step 4: Create `web/vite.config.ts`**
 
@@ -306,7 +294,8 @@ references `/static/assets/…`.
 - [ ] **Step 7: Verify Vitest runs**
 
 Run: `cd web && pnpm exec vitest run`
-Expected: "No test files found" (exit 0) — toolchain works.
+Expected: "No test files found" — Vitest 2.x exits **1** here (no tests yet); that's fine, it
+confirms the toolchain loads. From Task 5 on there are real tests that must exit 0.
 
 - [ ] **Step 8: Commit**
 
@@ -422,7 +411,7 @@ export interface PowerResult { id: string; ok: boolean; error?: string; }
 
 - [ ] **Step 2: Type-check**
 
-Run: `cd web && pnpm exec tsc -b`
+Run: `cd web && pnpm exec tsc --noEmit`
 Expected: PASS (no errors).
 
 - [ ] **Step 3: Commit**
@@ -976,7 +965,7 @@ export type LabStore = ReturnType<typeof useLab>;
 - [ ] **Step 4: Run to verify it passes**
 
 Run: `cd web && pnpm exec vitest run src/test/store.test.ts`
-Expected: PASS (5 passed). Type-check: `pnpm exec tsc -b` → PASS.
+Expected: PASS (5 passed). Type-check: `pnpm exec tsc --noEmit` → PASS.
 
 - [ ] **Step 5: Commit**
 
@@ -1033,7 +1022,7 @@ never accidentally submit a form.
 
 - [ ] **Step 4: Type-check**
 
-Run: `cd web && pnpm exec tsc -b`
+Run: `cd web && pnpm exec tsc --noEmit`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -1139,7 +1128,7 @@ export function Screenshot({ slug, kind, id, running, t, dim }:
 
 - [ ] **Step 4: Type-check**
 
-Run: `cd web && pnpm exec tsc -b`
+Run: `cd web && pnpm exec tsc --noEmit`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -1169,7 +1158,7 @@ git commit -m "feat(web): view primitives, live Screenshot, VncConsole wrapper"
     `api.projects.create` via a small `projectCreate` added to the store **only if** you want
     it now; otherwise keep it disabled as in the prototype). Keep disabled for v1.
 
-- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc -b` → PASS.
+- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc --noEmit` → PASS.
 
 - [ ] **Step 3: Commit**
 
@@ -1197,7 +1186,7 @@ git commit -m "feat(web): sidebar, project switcher, top bar"
     `vm.hardware`, `vm.cd`) — unchanged from the corrected prototype.
   - Export `ControlPanelView` as default of `ControlPanel.tsx`; `VmCard`/`Inspector` in their files.
 
-- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc -b` → PASS.
+- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc --noEmit` → PASS.
 
 - [ ] **Step 3: Commit**
 
@@ -1221,7 +1210,7 @@ git commit -m "feat(web): control panel grid + inspector"
   - Power bar buttons call `L.power(action, L.consoleUid)`; **Force off** routed through confirm in Task 15.
   - Header VNC line: `VNC 127.0.0.1:${vm.vnc}` when running, else "not running".
 
-- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc -b` → PASS.
+- [ ] **Step 2: Type-check** — `cd web && pnpm exec tsc --noEmit` → PASS.
 
 - [ ] **Step 3: Commit**
 
@@ -1443,7 +1432,7 @@ onClick={() => setConfirm({ title: `Force off ${vm.name}?`, run: () => L.power("
 
 - [ ] **Step 7: Type-check + full web test run**
 
-Run: `cd web && pnpm exec tsc -b && pnpm exec vitest run`
+Run: `cd web && pnpm exec tsc --noEmit && pnpm exec vitest run`
 Expected: PASS (all suites).
 
 - [ ] **Step 8: Commit**
@@ -1574,7 +1563,7 @@ git commit -m "feat: cut over to the Mission Control React UI"
 
 ## Final verification
 
-- [ ] `cd web && pnpm exec tsc -b && pnpm exec vitest run` → all green.
+- [ ] `cd web && pnpm exec tsc --noEmit && pnpm exec vitest run` → all green.
 - [ ] `cd web && pnpm run build` → committed bundle regenerated, no stray vanilla files.
 - [ ] `python -m pytest -q` → green, incl. static-serving test.
 - [ ] Manual: `python -m junior_sysadmin`, open `http://127.0.0.1:8765` (the **committed
