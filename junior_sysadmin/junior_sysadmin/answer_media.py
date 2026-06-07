@@ -81,11 +81,21 @@ def _split_83(name: str) -> tuple[bytes, bytes]:
         raise AnswerMediaError(f"filename {name!r} is not ASCII")
 
 
+def _require_unique_names(files: list[tuple[str, bytes]]) -> None:
+    seen: set[str] = set()
+    for name, _ in files:
+        key = name.lower()
+        if key in seen:
+            raise AnswerMediaError(f"duplicate answer-media filename: {name!r}")
+        seen.add(key)
+
+
 def build_floppy(files: list[tuple[str, bytes]],
                  volume_label: str = "ANSWER") -> bytes:
     """Build a 1.44 MB FAT12 floppy image containing `files` [(name, bytes)] in
     the root directory (8.3 names only). Deterministic. Raises AnswerMediaError
     on a non-8.3 name or when content exceeds the ~1.39 MB data area."""
+    _require_unique_names(files)
     image = bytearray(_TOTAL_SECTORS * _SECTOR)
 
     # Boot sector / BPB
@@ -183,14 +193,21 @@ def read_floppy(image: bytes) -> dict[str, bytes]:
 def build_iso(files: list[tuple[str, bytes]], volume_id: str = "ANSWER") -> bytes:
     """Build an ISO9660+Joliet image containing `files` [(name, bytes)] at the
     root. Joliet preserves the real (lowercase/long) filenames."""
+    _require_unique_names(files)
     import pycdlib
     iso = pycdlib.PyCdlib()
     iso.new(interchange_level=3, joliet=3, vol_ident=volume_id)
     try:
         for name, content in files:
             iso_path = "/" + name.upper() + ";1"         # ISO9660 identifier
-            iso.add_fp(BytesIO(content), len(content), iso_path,
-                       joliet_path="/" + name)
+            try:
+                iso.add_fp(BytesIO(content), len(content), iso_path,
+                           joliet_path="/" + name)
+            except AnswerMediaError:
+                raise
+            except Exception as exc:
+                raise AnswerMediaError(
+                    f"invalid answer-media filename {name!r}: {exc}") from exc
         out = BytesIO()
         iso.write_fp(out)
     finally:

@@ -46,3 +46,8 @@ def test_floppy_rejects_dot_prefixed_name():
     # dot-entry marker (0x2E); it must be rejected.
     with pytest.raises(AnswerMediaError):
         build_floppy([("..txt", b"x")])
+
+
+def test_floppy_rejects_duplicate_names():
+    with pytest.raises(AnswerMediaError):
+        build_floppy([("SYSPREP.INF", b"a"), ("sysprep.inf", b"b")])  # case-insensitive
