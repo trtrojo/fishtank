@@ -58,6 +58,22 @@ Then open **http://127.0.0.1:8765** and create a project.
 
 All configuration is host-specific and is never written into a lab, keeping labs portable.
 
+### Frontend (development)
+
+The UI is a React + TypeScript app (Vite) in `web/`. Its production build is committed to
+`junior_sysadmin/static/`, so running the Python app needs **no Node toolchain**.
+
+To work on the UI:
+
+    cd web
+    pnpm install
+    pnpm run dev        # Vite dev server on http://127.0.0.1:5173, proxies /api to :8765
+
+Run the backend separately (`python -m junior_sysadmin`). To ship UI changes, rebuild the
+committed bundle and commit it:
+
+    cd web && pnpm run build   # outputs to ../junior_sysadmin/static
+
 ---
 
 ## Web app features
@@ -126,7 +142,7 @@ junior_sysadmin/
   manifest.py       lab.json atomic read/write
   index.py          rebuildable SQLite index
   network.py        deterministic per-lab MAC/mcast parameters
-  static/           single-page UI (no build step)
+  static/           Mission Control React UI (committed production build)
 docs/superpowers/plans/   the milestone implementation plans (M0–M4b)
 tests/              pytest suite (unit + gated real-QEMU smoke tests)
 ```
