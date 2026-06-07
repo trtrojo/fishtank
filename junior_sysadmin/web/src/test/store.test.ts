@@ -37,6 +37,18 @@ test("normGolden maps size and os defaults", () => {
   expect(g).toMatchObject({ id: "g1", os: "Windows", size: 40, running: false });
 });
 
+test("normGolden carries builder install_iso as cd", () => {
+  const g = normGolden({ id: "g1", name: "w10", state: "draft", running: false,
+    builder: { install_iso: "isos/win.iso" } });
+  expect(g.cd).toBe("isos/win.iso");
+});
+
+test("normSlot carries launch_config cd", () => {
+  const raw = { id: "s1", name: "a", hostname: "WIN-A1", golden_id: "g1", state: "deployed",
+    identity: { mac: "x", role: null }, running: false, launch_config: { cd: "isos/t.iso" } };
+  expect(normSlot(raw, "win10").cd).toBe("isos/t.iso");
+});
+
 test("normEvent maps severity/timestamp/operation/message fields", () => {
   const e = normEvent({ id: "evt_1", severity: "info", timestamp: "2026-01-01T00:00:00Z",
     operation: "project.create", message: "Created project x" });
@@ -55,6 +67,7 @@ beforeEach(() => {
   vi.spyOn(api.managements, "list").mockResolvedValue([]);
   vi.spyOn(api.control, "vms").mockResolvedValue([]);
   vi.spyOn(api.projects, "events").mockResolvedValue([]);
+  vi.spyOn(api.isos, "list").mockResolvedValue([]);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -70,4 +83,20 @@ test("slotEdit calls api.slots.edit then refetches slots", async () => {
   await waitFor(() => expect(result.current.activeSlug).toBe("rt"));
   await act(async () => { await result.current.slotEdit("s1", { hostname: "X", role: "y" }); });
   expect(edit).toHaveBeenCalledWith("rt", "s1", { hostname: "X", role: "y" });
+});
+
+test("setCd maps uid kind→power and posts via api.cd.set", async () => {
+  const set = vi.spyOn(api.cd, "set").mockResolvedValue({ ok: true, applied_live: false });
+  const { result } = renderHook(() => useLab());
+  await waitFor(() => expect(result.current.activeSlug).toBe("rt"));
+  await act(async () => { await result.current.setCd("mgmt:m1", "isos/tools.iso"); });
+  expect(set).toHaveBeenCalledWith("rt", { kind: "management", id: "m1", iso: "isos/tools.iso" });
+});
+
+test("deleteIso calls api.isos.remove", async () => {
+  const rm = vi.spyOn(api.isos, "remove").mockResolvedValue(undefined as any);
+  const { result } = renderHook(() => useLab());
+  await waitFor(() => expect(result.current.activeSlug).toBe("rt"));
+  await act(async () => { await result.current.deleteIso("tools.iso"); });
+  expect(rm).toHaveBeenCalledWith("rt", "tools.iso");
 });

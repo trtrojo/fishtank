@@ -9,12 +9,14 @@ const vncOf = (raw: any): number | undefined => raw.session?.vnc_port ?? undefin
 
 export function normGolden(raw: any): Golden {
   return { id: raw.id, name: raw.name, os: raw.os ?? "Windows",
-    state: raw.state, running: raw.running, vnc: vncOf(raw), size: raw.size ?? raw.disk_size_gb ?? 0 };
+    state: raw.state, running: raw.running, vnc: vncOf(raw), size: raw.size ?? raw.disk_size_gb ?? 0,
+    cd: raw.builder?.install_iso ?? null };
 }
 export function normSlot(raw: any, goldenName: string): Slot {
   return { id: raw.id, name: raw.name, host: raw.hostname, goldenId: raw.golden_id,
     golden: goldenName, role: raw.identity?.role ?? null, mac: raw.identity?.mac ?? "",
-    state: raw.state, running: raw.running, vnc: vncOf(raw) };
+    state: raw.state, running: raw.running, vnc: vncOf(raw),
+    cd: raw.launch_config?.cd ?? null };
 }
 export function normSnapshot(raw: any): Snapshot {
   return { id: raw.id, label: raw.label, description: raw.description ?? "",

@@ -21,6 +21,7 @@ export function useLab() {
   const [consoleUid, setConsoleUid] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [inspectUid, setInspectUid] = useState<string | null>(null);
+  const [isos, setIsos] = useState<{ name: string; size: number; mounted_by: { kind: string; id: string; name: string }[] }[]>([]);
   const [failures, setFailures] = useState<Failure[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,15 +43,17 @@ export function useLab() {
   const reload = useCallback(async (slug: string) => {
     if (!slug) { setLab(EMPTY); setLoading(false); return; }
     try {
-      const [gRaw, sRaw, mRaw, eRaw] = await Promise.all([
+      const [gRaw, sRaw, mRaw, eRaw, iRaw] = await Promise.all([
         api.goldens.list(slug), api.slots.list(slug),
         api.managements.list(slug), api.projects.events(slug),
+        api.isos.list(slug),
       ]);
       const goldens = gRaw.map(normGolden);
       const nameById = new Map(goldens.map((g) => [g.id, g.name]));
       const slots = sRaw.map((r: any) => normSlot(r, nameById.get(r.golden_id) ?? "?"));
       const mvms = mRaw.map(normMgmt);
       const events = eRaw.map(normEvent);
+      setIsos(iRaw);
       const applyT = <T extends { id: string; transition?: string | null }>(arr: T[], k: ViewKind) =>
         arr.map((x) => ({ ...x, transition: transitions.current.get(`${k}:${x.id}`) ?? null }));
       setLab({ goldens: applyT(goldens, "golden"), slots: applyT(slots, "slot"),
@@ -105,7 +108,7 @@ export function useLab() {
   return {
     theme, setTheme: setThemeState, activeSlug, projects, lab, error, loading, failures,
     dismissFailures: () => setFailures([]),
-    switchProject: (slug: string) => { transitions.current.clear(); setActiveSlug(slug); setSelected([]); setInspectUid(null); setConsoleUid(null); setView("overview"); },
+    switchProject: (slug: string) => { transitions.current.clear(); setActiveSlug(slug); setSelected([]); setInspectUid(null); setConsoleUid(null); setView("overview"); setIsos([]); },
     view, setView, consoleUid,
     openConsole: (uid: string) => { setConsoleUid(uid); setInspectUid(uid); setView("console"); },
     closeConsole: () => { setConsoleUid(null); setView("overview"); },
@@ -148,6 +151,14 @@ export function useLab() {
     snapRestore: (mid: string, sid: string) => run(() => api.snapshots.restore(activeSlug, mid, sid)),
     snapProtect: (mid: string, sid: string, prot: boolean) => run(() => api.snapshots.protect(activeSlug, mid, sid, prot)),
     snapDelete: (mid: string, sid: string) => run(() => api.snapshots.remove(activeSlug, mid, sid)),
+    isos,
+    loadIsos: () => api.isos.list(activeSlug).then(setIsos),
+    uploadIso: (file: File) => api.isos.upload(activeSlug, file).then(() => api.isos.list(activeSlug).then(setIsos)),
+    deleteIso: (name: string) => run(() => api.isos.remove(activeSlug, name)).then(() => api.isos.list(activeSlug).then(setIsos)),
+    setCd: (uid: string, iso: string | null) => {
+      const { kind, id } = splitUid(uid);
+      return run(() => api.cd.set(activeSlug, { kind: kindMap(kind).power, id, iso }));
+    },
   };
 }
 
