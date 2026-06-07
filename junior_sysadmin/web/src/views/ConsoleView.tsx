@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import type { LabStore } from "../store/useLab";
 import { type Tokens, MONO } from "../ui/tokens";
 import { Btn, StatusBadge, statusMeta } from "../ui/components";
@@ -8,6 +8,8 @@ import type { ViewKind } from "../api/types";
 
 export function ConsoleView({ L, t }: { L: LabStore; t: Tokens }) {
   const [confirm, setConfirm] = useState<null | { title: string; run: () => void }>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [sel, setSel] = useState("");
   const vm = L.consoleUid ? L.findVm(L.consoleUid) : null;
 
   if (!vm) {
@@ -40,6 +42,20 @@ export function ConsoleView({ L, t }: { L: LabStore; t: Tokens }) {
         <Btn t={t} size="sm" onClick={() => L.power("cad", L.consoleUid!)}>Ctrl+Alt+Del</Btn>
         <Btn t={t} size="sm">Win</Btn>
         <Btn t={t} size="sm">Alt+Tab</Btn>
+        <div style={{ width: 1, height: 20, background: t.line, margin: "0 4px" }} />
+        <span style={{ fontFamily: MONO, fontSize: 10.5, color: t.txt3 }}>
+          CD {vm.cd ? vm.cd.split("/").pop() : "(empty)"}
+        </span>
+        <select value={sel} onChange={(e) => setSel(e.target.value)}
+          style={{ fontFamily: MONO, fontSize: 11, background: t.panel, color: t.txt, border: `1px solid ${t.line}`, borderRadius: 6, padding: "3px 6px" }}>
+          <option value="">— select ISO —</option>
+          {L.isos.map((i) => <option key={i.name} value={`isos/${i.name}`}>{i.name}</option>)}
+        </select>
+        <Btn t={t} size="sm" onClick={() => sel && L.setCd(L.consoleUid!, sel)}>Mount</Btn>
+        <Btn t={t} size="sm" onClick={() => L.setCd(L.consoleUid!, null)}>Eject</Btn>
+        <Btn t={t} size="sm" onClick={() => fileRef.current?.click()}>Upload</Btn>
+        <input ref={fileRef} type="file" accept=".iso" style={{ display: "none" }}
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) L.uploadIso(f); e.target.value = ""; }} />
         <div style={{ width: 1, height: 20, background: t.line, margin: "0 4px" }} />
         <Btn t={t} size="sm" variant="subtle" onClick={() => L.closeConsole()}>Close</Btn>
       </div>
