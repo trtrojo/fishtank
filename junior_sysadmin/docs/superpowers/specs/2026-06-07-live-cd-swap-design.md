@@ -26,16 +26,18 @@ uniformly across **slots, management VMs, and golden builders**.
 4. **All VM kinds, including builders.** Golden builders get live swap too;
    their "mounted CD" field is `builder.install_iso`, so a swap overwrites the
    recorded installer reference (accepted).
-5. **Approach A — mirror the power channel.** Runtime QMP op + kind-agnostic live
-   helper + per-kind persistence + one kind-dispatched endpoint, matching the
-   existing `POST /power` shape.
+5. **Approach A — mirror the power channel.** Runtime QMP op + a single
+   `media.set_cd` (one endpoint, one event) matching the existing `POST /power`
+   shape. Mounting is one concept for all VM kinds; the only per-kind detail is
+   which manifest field holds the path.
 
 ## Architecture
 
 The existing `POST /api/projects/{slug}/power` endpoint is the template: a
-**kind-agnostic** runtime channel addressed by `vm_id`, while *start* and
-persistence are **kind-dispatched**. Live CD swap needs both halves — a live QMP
-medium-change (kind-agnostic) and a manifest update (kind-specific).
+**kind-agnostic** runtime channel addressed by `vm_id`, dispatching on `kind`
+only where storage differs. Live CD swap follows the same shape — a single
+`media.set_cd` does the live QMP medium-change (identical for every kind) and the
+manifest write (a small per-kind field switch).
 
 ### 1. Runtime layer (`runtime.py`)
 
@@ -76,65 +78,62 @@ The command-dict shaping is factored into a **pure helper** (e.g.
 `_medium_command(iso) -> (command, arguments)`) so it can be unit-tested without
 a live QMP socket. `cd0dev` is a module constant.
 
-### 2. Kind-agnostic live channel (`media.py`, mirrors `power.py`)
+### 2. Mounting (`media.py`, mirrors `power.py`)
+
+Mounting a CD is **one concept**: change the medium in the single `cd0` drive.
+The only thing that varies by VM kind is *which manifest field stores the path*,
+because three pre-existing dataclasses each already carry a CD field:
+
+| kind        | manifest field        |
+|-------------|-----------------------|
+| slot        | `launch_config.cd`    |
+| management  | `cd`                  |
+| golden      | `builder.install_iso` |
+
+That difference is three storage locations, not three behaviors — so it
+collapses to a single function with a small per-kind line, mirroring how
+`bulk_power` switches on `kind`:
 
 ```python
-def set_medium(lab_root: Path, vm_id: str, runtime: Runtime,
-               iso_abs: str | None) -> bool
+def set_cd(workspace_root, slug, kind, vm_id, index, runtime,
+           cd_rel: str | None, now_iso=None) -> bool:
+    # 1. validate cd_rel (None allowed): resolve inside isos/ and exist
+    # 2. load manifest, write the one CD field for `kind`, save
+    # 3. if running (sessions.is_running): runtime.change_medium(qmp, abs|None)
+    # 4. emit a single "vm.cd" event
+    # returns whether it was applied live
 ```
 
-- If the VM is running (`sessions.is_running`), read its session, call
-  `runtime.change_medium(qmp_path, iso_abs)`, return `True`.
-- If not running, do nothing and return `False` (caller persists only).
-
-```python
-def resolve_iso(root: Path, iso_rel: str) -> Path
-```
-
-- Guards that `iso_rel` resolves inside `isos/` (reuses `paths.resolve` plus an
-  `isos/`-prefix check) and that the file exists. Raises on violation.
-
-### 3. Persistence (per-kind `set_cd`)
-
-Each service updates its own manifest field, saves, applies live if running, and
-emits an event. Validation (`resolve_iso`) runs before any mutation.
-
-| Kind        | Service        | Manifest field          |
-|-------------|----------------|-------------------------|
-| slot        | `slots`        | `launch_config.cd`      |
-| management  | `management`   | `cd`                    |
-| golden      | `goldens`      | `builder.install_iso`   |
-
-Shape (per kind):
-
-```python
-def set_cd(workspace_root, slug, vm_id, index, runtime,
-           cd_rel: str | None, now_iso=None):
-    # 1. validate cd_rel (None allowed) via media.resolve_iso
-    # 2. load manifest, update the kind's CD field, save
-    # 3. media.set_medium(root, vm_id, runtime, abs path or None)
-    # 4. emit "<kind>.cd" event
-```
+- **Validation** (`resolve_iso(root, iso_rel)`) guards that the path resolves
+  inside `isos/` and the file exists; runs before any mutation. `None` (eject) is
+  always allowed.
+- **Persistence** uses the raw manifest layer directly — the per-kind field is a
+  three-entry switch (the only place kind appears). Setting a CD path carries no
+  entity invariant beyond "ISO exists in `isos/`", so it does not need to route
+  through each kind's service.
+- **Live apply** is identical for every kind: when the VM is running, change the
+  medium; when stopped, persist only and report `applied_live=False`.
 
 **Slot launch-spec change.** `slots._launch_spec` moves the user CD (`lc.cd`)
-onto `cd_iso` (the swappable `cd0`) instead of appending it to `cds[]`. Only the
+onto `cd_iso` (the swappable `cd0`) instead of appending it to `cds[]`, so all
+three kinds feed their user CD through the single `cd0` drive. Only the
 answer-media CD (`answercd`) remains in `cds[]`.
 
-### 4. API (`app.py`)
+### 3. API (`app.py`)
 
 - `GET /api/projects/{slug}/isos` → `[{name, size}]` listing of `isos/`.
 - `POST /api/projects/{slug}/isos` (multipart upload) → save the file into
   `isos/`; reject path traversal and non-`.iso` filenames; return the updated
   listing.
 - `POST /api/projects/{slug}/cd` with body `{kind, id, iso}` (`iso` is an
-  `isos/…` relative path or `null` to eject) → dispatch to the per-kind `set_cd`
-  using the same `kind`-switch as `bulk_power`; returns `{ok, applied_live}`.
+  `isos/…` relative path or `null` to eject) → calls `media.set_cd`; returns
+  `{ok, applied_live}`.
 - `GET /api/projects/{slug}/vms` gains a `cd` field per VM (resolved per kind) so
   the UI can show what is currently mounted.
 - The existing `PATCH …/managements/{id}` `cd` field is retained for offline
   config compatibility; the live path is `POST /cd`.
 
-### 5. UI (`web`)
+### 4. UI (`web`)
 
 - `client.ts`: `isos.list(slug)`, `isos.upload(slug, file)`,
   `cd.set(slug, {kind, id, iso})`.
@@ -157,12 +156,12 @@ answer-media CD (`answercd`) remains in `cds[]`.
 - **`change_medium`**: pure command-shaping helper tested directly (mount vs
   eject argument dicts). `FakeRuntime.change_medium` records calls for service
   tests.
-- **`media.set_medium`**: applies live and returns `True` when running; no-op and
-  `False` when stopped. `resolve_iso` rejects paths outside `isos/`.
-- **`slots`/`management`/`goldens` `set_cd`**: persists the correct field; applies
-  live via `FakeRuntime` when running; rejects out-of-`isos/` paths.
-- **Endpoints**: `/cd` dispatches per kind and reports `applied_live`; isos
-  list/upload; upload rejects traversal and non-`.iso` names.
+- **`media.set_cd`**: writes the correct manifest field for each kind
+  (slot/management/golden); applies live via `FakeRuntime` and returns
+  `applied_live=True` when running; persists only and returns `False` when
+  stopped; `resolve_iso` rejects paths outside `isos/`.
+- **Endpoints**: `/cd` reports `applied_live` for each kind; isos list/upload;
+  upload rejects traversal and non-`.iso` names.
 
 ## Out of scope
 
