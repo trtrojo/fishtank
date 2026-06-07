@@ -31,3 +31,27 @@ test("non-2xx throws ApiError with status", async () => {
   mockFetch({ detail: "nope" }, false, 409);
   await expect(api.projects.list()).rejects.toMatchObject({ status: 409 });
 });
+
+test("slots.edit PATCHes hostname/role", async () => {
+  const f = mockFetch({ id: "s1" });
+  await api.slots.edit("rt", "s1", { hostname: "WIN-A9", role: "analyst" });
+  const [url, opts] = (f as any).mock.calls[0];
+  expect(url).toBe("/api/projects/rt/slots/s1");
+  expect(opts.method).toBe("PATCH");
+  expect(JSON.parse(opts.body)).toEqual({ hostname: "WIN-A9", role: "analyst" });
+});
+
+test("power POSTs action + singular-kind vms", async () => {
+  const f = mockFetch({ results: [] });
+  await api.control.power("rt", "shutdown", [{ id: "m1", kind: "management" }]);
+  const [url, opts] = (f as any).mock.calls[0];
+  expect(url).toBe("/api/projects/rt/power");
+  expect(JSON.parse(opts.body)).toEqual({ action: "shutdown", vms: [{ id: "m1", kind: "management" }] });
+});
+
+test("managements.create posts ram/cpu/external_nic", async () => {
+  const f = mockFetch({ id: "m1" });
+  await api.managements.create("rt", { name: "dc", disk_size_gb: 20, ram_mb: 2048, cpu: 2, external_nic: { mode: "user" } });
+  const [, opts] = (f as any).mock.calls[0];
+  expect(JSON.parse(opts.body)).toMatchObject({ ram_mb: 2048, cpu: 2, external_nic: { mode: "user" } });
+});
