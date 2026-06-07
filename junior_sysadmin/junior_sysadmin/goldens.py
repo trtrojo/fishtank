@@ -100,3 +100,49 @@ def create_golden(workspace_root: Path, slug: str, name: str,
           f"Created golden {gslug}", affected=[builder_rel, iso_rel],
           now=now_iso)
     return golden
+
+
+def start_builder(workspace_root: Path, slug: str, golden_id: str, index: Index,
+                  runtime: Runtime, now_iso: str | None = None) -> dict:
+    root, lab, gs = _load(workspace_root, slug)
+    g = _find(gs, golden_id)
+    if g.state != DRAFT or g.builder is None:
+        raise GoldenStateError(f"golden {golden_id} is not a draft builder")
+    existing = sessions.read_session(root, golden_id)
+    if existing and sessions.is_running(root, golden_id, runtime):
+        return existing
+
+    cd = str((root / g.builder.install_iso).resolve()) if g.builder.install_iso else None
+    spec = LaunchSpec(
+        name=f"junior:{golden_id}",
+        disk=str((root / g.builder.disk).resolve()),
+        vnc_display=0, qmp_path="",
+        disk_bus=g.qemu.disk_bus, nic_model=g.qemu.nic_model,
+        ram_mb=g.hardware.ram_mb, cpu=g.hardware.cpu,
+        cd_iso=cd, nat=g.builder.nat, extra_args=list(g.qemu.extra_args),
+    )
+    session = sessions.start_session(root, golden_id, spec, runtime)
+    _emit(root, slug, index, golden_id, "golden.builder.start",
+          f"Started builder for {g.slug} (VNC 127.0.0.1:{session['vnc_port']})",
+          now=now_iso)
+    return session
+
+
+def stop_builder(workspace_root: Path, slug: str, golden_id: str, index: Index,
+                 runtime: Runtime, force: bool = False,
+                 now_iso: str | None = None) -> None:
+    root, lab, gs = _load(workspace_root, slug)
+    g = _find(gs, golden_id)
+    sessions.stop_session(root, golden_id, runtime, force=force)
+    _emit(root, slug, index, golden_id, "golden.builder.stop",
+          f"Stopped builder for {g.slug} (force={force})",
+          severity="warning" if force else "info", now=now_iso)
+
+
+def golden_status(workspace_root: Path, slug: str, golden_id: str,
+                  runtime: Runtime) -> dict:
+    root, lab, gs = _load(workspace_root, slug)
+    g = _find(gs, golden_id)
+    running = sessions.is_running(root, golden_id, runtime)
+    session = sessions.read_session(root, golden_id) if running else None
+    return {**g.to_dict(), "running": running, "session": session}
