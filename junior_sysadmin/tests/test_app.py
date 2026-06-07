@@ -1,79 +1,89 @@
-from __future__ import annotations
+import pytest
+from fastapi.testclient import TestClient
 
-import json
-import tempfile
-import threading
-import unittest
-import urllib.error
-import urllib.request
-from pathlib import Path
-
-from junior_sysadmin.app import create_server
+from junior_sysadmin.app import create_app
 from junior_sysadmin.config import Config
 
 
-class AppTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.server = create_server(
-            Config(
-                data_dir=root / "data",
-                db_path=root / "data" / "app.db",
-                workspace_root=root / "workspace",
-                host="127.0.0.1",
-                port=0,
-            )
-        )
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        host, port = self.server.server_address
-        self.base = f"http://{host}:{port}"
-
-    def tearDown(self) -> None:
-        self.server.shutdown()
-        self.thread.join(timeout=2)
-        self.server.server_close()
-        self.tmp.cleanup()
-
-    def test_project_and_profile_api_flow(self) -> None:
-        project = self.post("/api/projects", {"name": "Lab"})["project"]
-        self.assertEqual(project["slug"], "lab")
-
-        projects = self.get("/api/projects")["projects"]
-        self.assertEqual(len(projects), 1)
-
-        profile = self.post(
-            f"/api/projects/{project['id']}/profiles",
-            {"name": "WinXP Corp", "ram_mb": 512, "cpu_count": 1},
-        )["profile"]
-        self.assertEqual(profile["state"], "draft")
-
-        profiles = self.get(f"/api/projects/{project['id']}/profiles")["profiles"]
-        self.assertEqual([item["id"] for item in profiles], [profile["id"]])
-
-        events = self.get("/api/events")["events"]
-        self.assertEqual([event["operation"] for event in events], ["golden_profile.create", "project.create"])
-
-    def test_invalid_project_request_returns_bad_request(self) -> None:
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self.post("/api/projects", {"name": ""})
-        self.assertEqual(ctx.exception.code, 400)
-
-    def get(self, path: str) -> dict:
-        with urllib.request.urlopen(self.base + path, timeout=5) as response:
-            return json.loads(response.read().decode("utf-8"))
-
-    def post(self, path: str, payload: dict) -> dict:
-        request = urllib.request.Request(
-            self.base + path,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return json.loads(response.read().decode("utf-8"))
+@pytest.fixture
+def client(tmp_path):
+    cfg = Config(
+        workspace_root=tmp_path / "workspace",
+        db_path=tmp_path / "index.db",
+        host="127.0.0.1",
+        port=8765,
+    )
+    app = create_app(cfg)
+    yield TestClient(app)
+    app.state.index.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_list_empty(client):
+    r = client.get("/api/projects")
+    assert r.status_code == 200
+    assert r.json() == []
+
+
+def test_create_then_list_and_get(client):
+    r = client.post("/api/projects", json={"name": "Corp Lab"})
+    assert r.status_code == 201
+    created = r.json()
+    assert created["project"]["slug"] == "corp-lab"
+
+    r = client.get("/api/projects")
+    assert [p["slug"] for p in r.json()] == ["corp-lab"]
+
+    r = client.get("/api/projects/corp-lab")
+    assert r.status_code == 200
+    assert r.json()["project"]["name"] == "Corp Lab"
+
+
+def test_create_duplicate_conflict(client):
+    client.post("/api/projects", json={"name": "Corp Lab"})
+    r = client.post("/api/projects", json={"name": "Corp Lab"})
+    assert r.status_code == 409
+
+
+def test_get_missing_404(client):
+    r = client.get("/api/projects/nope")
+    assert r.status_code == 404
+
+
+def test_delete(client):
+    client.post("/api/projects", json={"name": "Corp Lab"})
+    r = client.delete("/api/projects/corp-lab")
+    assert r.status_code == 204
+    assert client.get("/api/projects").json() == []
+
+
+def test_delete_missing_404(client):
+    r = client.delete("/api/projects/nope")
+    assert r.status_code == 404
+
+
+def test_events_endpoint(client):
+    client.post("/api/projects", json={"name": "Corp Lab"})
+    r = client.get("/api/projects/corp-lab/events")
+    assert r.status_code == 200
+    ops = [e["operation"] for e in r.json()]
+    assert "project.create" in ops
+
+
+def test_events_missing_404(client):
+    r = client.get("/api/projects/nope/events")
+    assert r.status_code == 404
+
+
+def test_index_rebuilt_on_startup(tmp_path):
+    # A lab written directly to disk (no index) should appear after app startup.
+    from junior_sysadmin import projects
+    from junior_sysadmin.index import Index
+    workspace = tmp_path / "workspace"
+    seed_idx = Index.open(tmp_path / "seed.db")
+    projects.create_project(workspace, "Seeded", seed_idx)
+    seed_idx.close()
+
+    cfg = Config(workspace_root=workspace, db_path=tmp_path / "fresh.db",
+                 host="127.0.0.1", port=8765)
+    client = TestClient(create_app(cfg))
+    assert [p["slug"] for p in client.get("/api/projects").json()] == ["seeded"]

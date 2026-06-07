@@ -141,8 +141,11 @@ obeys these constraints so portability is cheap to add later, not a retrofit.
   absolute paths are never persisted as lab data. qcow2 backing references
   (slot overlay → golden, management active → snapshot) are relative or rebased
   on load, so backing chains survive relocation.
-- **Host-specific data is never stored as lab data**: qemu binary location, host
-  bind address, allocated host ports, absolute mounts — resolved at runtime.
+- **Host-specific data is never stored as lab data**: qemu binary location, the
+  runtime bind interface, allocated host ports, absolute mounts — resolved at
+  runtime. (The `network.bind_address` constant in `lab.json` is the loopback
+  default that defines the isolated segment; it is portable, not host-derived.
+  The actual host interface a server binds to is a runtime concern from config.)
 - **Runtime files excluded**: `run/` pid/QMP/VNC/console files are host- and
   process-specific, excluded from the portable set, regenerated/reconciled on
   load.
@@ -581,6 +584,13 @@ Events live in a per-lab append-only `events.jsonl` (one JSON object per line) i
 the lab root, so audit history travels with the portable lab. The global SQLite
 index ingests them for querying by project / target / severity / time; it is
 rebuilt from `events.jsonl` files.
+
+Consequence for **project deletion**: removing a project deletes its directory
+and its `events.jsonl` with it (deleting the folder is the delete). The
+`project.delete` event recorded in the index is therefore a within-session
+convenience only — it has no surviving source and is dropped on the next index
+rebuild. Durable cross-lab lifecycle auditing (a workspace-level log surviving
+deletion) is deferred past M0.
 
 ### Artifact layout (paths relative to the lab root)
 

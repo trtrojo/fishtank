@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "junior_sysadmin"
+version = "0.1.0"
+description = "Local web-based manager for isolated Windows VM labs"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+]
+
+# Flat layout: ship only the app package (not tests/docs). Without this,
+# setuptools auto-discovery errors on multiple top-level packages.
+[tool.setuptools]
+packages = ["junior_sysadmin"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
