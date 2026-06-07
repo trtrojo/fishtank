@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from . import goldens, projects
 from .config import Config
+from .console import ConsoleManager, make_console_router
 from .index import Index
 from .manifest import read_lab
 from .runtime import QemuRuntime, Runtime
@@ -44,9 +45,11 @@ class CloneGolden(BaseModel):
     name: str
 
 
-def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
+def create_app(config: Config, runtime: Runtime | None = None,
+               console: ConsoleManager | None = None) -> FastAPI:
     app = FastAPI(title="Junior Sysadmin")
     runtime = runtime or QemuRuntime()
+    console = console or ConsoleManager()
     config.workspace_root.mkdir(parents=True, exist_ok=True)
     index = Index.open(config.db_path)
     index.rebuild(config.workspace_root)
@@ -54,6 +57,8 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
     app.state.config = config
     app.state.index = index
     app.state.runtime = runtime
+    app.state.console = console
+    app.include_router(make_console_router(config, runtime, console))
 
     @app.get("/api/projects")
     def list_projects() -> list[dict]:

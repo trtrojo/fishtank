@@ -10,8 +10,16 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel
+
+from . import goldens, projects, sessions
+from .config import Config
+from .runtime import Runtime
 from .vnc.client import VNCClient
 
 
@@ -73,3 +81,114 @@ def send_click(client, x: int, y: int, button: str = "left",
     if delay:
         time.sleep(delay)
     client.send_pointer(x, y, 0)
+
+
+class KeyInput(BaseModel):
+    keysym: int
+    down: bool = True
+
+
+class MouseInput(BaseModel):
+    x: int
+    y: int
+    buttons: int = 0
+
+
+class TypeInput(BaseModel):
+    text: str
+
+
+class ClickInput(BaseModel):
+    x: int
+    y: int
+    button: str = "left"
+
+
+def _resolve_client(config: Config, runtime: Runtime, console: "ConsoleManager",
+                    slug: str, gid: str):
+    """Return the shared upstream VNC client for a running builder, or raise."""
+    try:
+        projects.get_project(config.workspace_root, slug)
+    except projects.ProjectNotFoundError:
+        raise HTTPException(status_code=404, detail="project not found")
+    root = config.workspace_root / "projects" / slug
+    if not sessions.is_running(root, gid, runtime):
+        console.close(gid)
+        raise HTTPException(status_code=409, detail="builder is not running")
+    session = sessions.read_session(root, gid)
+    if session is None:
+        console.close(gid)
+        raise HTTPException(status_code=409, detail="builder is not running")
+    return console.get_or_connect(gid, "127.0.0.1", session["vnc_port"])
+
+
+def make_console_router(config: Config, runtime: Runtime,
+                        console: "ConsoleManager") -> APIRouter:
+    router = APIRouter()
+    base = "/api/projects/{slug}/goldens/{gid}/console"
+
+    @router.get(base)
+    def console_meta(slug: str, gid: str) -> dict:
+        client = _resolve_client(config, runtime, console, slug, gid)
+        st = goldens.golden_status(config.workspace_root, slug, gid, runtime)
+        return {"id": gid, "name": st["name"],
+                "width": client.width or 1024, "height": client.height or 768,
+                "status": client.status}
+
+    @router.get(base + "/screenshot")
+    def console_screenshot(slug: str, gid: str,
+                           quality: int = Query(75, ge=1, le=100),
+                           format: str = Query("jpeg")) -> Response:
+        client = _resolve_client(config, runtime, console, slug, gid)
+        if format == "png":
+            data, _ = client.get_png()
+            return Response(data, media_type="image/png")
+        data, _ = client.get_jpeg(quality)
+        return Response(data, media_type="image/jpeg")
+
+    @router.get(base + "/video")
+    def console_video(slug: str, gid: str,
+                      quality: int = Query(75, ge=1, le=100),
+                      fps: int = Query(15, ge=1, le=60)) -> StreamingResponse:
+        client = _resolve_client(config, runtime, console, slug, gid)
+
+        def gen():
+            last = -1
+            interval = 1.0 / fps
+            while client.alive:
+                if client.connected and client.version != last:
+                    jpeg, _ = client.get_jpeg(quality)
+                    last = client.version
+                    yield (b"--frame\r\nContent-Type: image/jpeg\r\n"
+                           b"Content-Length: " + str(len(jpeg)).encode()
+                           + b"\r\n\r\n" + jpeg + b"\r\n")
+                time.sleep(interval)
+
+        return StreamingResponse(
+            gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+    @router.post(base + "/input/key")
+    def console_key(slug: str, gid: str, body: KeyInput) -> dict:
+        client = _resolve_client(config, runtime, console, slug, gid)
+        client.send_key(body.keysym, body.down)
+        return {"status": "ok"}
+
+    @router.post(base + "/input/mouse")
+    def console_mouse(slug: str, gid: str, body: MouseInput) -> dict:
+        client = _resolve_client(config, runtime, console, slug, gid)
+        client.send_pointer(body.x, body.y, body.buttons)
+        return {"status": "ok"}
+
+    @router.post(base + "/input/type")
+    def console_type(slug: str, gid: str, body: TypeInput) -> dict:
+        client = _resolve_client(config, runtime, console, slug, gid)
+        type_string(client, body.text)
+        return {"status": "ok", "chars": len(body.text)}
+
+    @router.post(base + "/input/click")
+    def console_click(slug: str, gid: str, body: ClickInput) -> dict:
+        client = _resolve_client(config, runtime, console, slug, gid)
+        send_click(client, body.x, body.y, body.button)
+        return {"status": "ok"}
+
+    return router
