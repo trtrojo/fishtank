@@ -146,3 +146,51 @@ def golden_status(workspace_root: Path, slug: str, golden_id: str,
     running = sessions.is_running(root, golden_id, runtime)
     session = sessions.read_session(root, golden_id) if running else None
     return {**g.to_dict(), "running": running, "session": session}
+
+
+def finalize(workspace_root: Path, slug: str, golden_id: str, index: Index,
+             runtime: Runtime, confirm_generalized: bool,
+             now_iso: str | None = None) -> Golden:
+    if not confirm_generalized:
+        raise GoldenStateError(
+            "finalize requires confirmation the image is sysprepped/generalized")
+    root, lab, gs = _load(workspace_root, slug)
+    g = _find(gs, golden_id)
+    if g.state != DRAFT or g.builder is None:
+        raise GoldenStateError(f"golden {golden_id} is not a draft to finalize")
+    if sessions.is_running(root, golden_id, runtime):
+        raise GoldenStateError("stop the builder before finalizing")
+
+    builder_disk = root / g.builder.disk
+    build_id = g.builder.build_id
+    sealed_rel = f"goldens/{g.slug}.qcow2"
+    sealed_abs = root / sealed_rel
+    tmp_abs = sealed_abs.with_name(sealed_abs.name + ".tmp")
+
+    # Persist FINALIZING before the seal so a crash is visible. If the process
+    # is killed between here and the revert/replace below, the golden is left
+    # stuck in FINALIZING with a possible .tmp; the startup reconcile sweep
+    # (goldens.reconcile_all) recovers it back to draft.
+    g.state = FINALIZING
+    _save(root, lab, gs)
+    try:
+        runtime.seal(builder_disk, tmp_abs)
+        os.replace(tmp_abs, sealed_abs)
+    except BaseException:
+        tmp_abs.unlink(missing_ok=True)
+        g.state = DRAFT
+        _save(root, lab, gs)
+        _emit(root, slug, index, golden_id, "golden.finalize",
+              f"Finalize failed for {g.slug}; reverted to draft",
+              severity="error", status="error", now=now_iso)
+        raise
+
+    g.state = READY
+    g.generalized = True
+    g.disk = sealed_rel
+    g.builder = None
+    _save(root, lab, gs)
+    shutil.rmtree(root / "builds" / build_id, ignore_errors=True)
+    _emit(root, slug, index, golden_id, "golden.finalize",
+          f"Sealed golden {g.slug}", affected=[sealed_rel], now=now_iso)
+    return g
