@@ -282,22 +282,43 @@ createRoot(document.getElementById("root")!).render(
 );
 ```
 
-- [ ] **Step 5: Verify the build produces the committed bundle**
+- [ ] **Step 5: Relocate the vendored VNC viewer BEFORE the first build**
+
+The build (Step 6) uses `emptyOutDir: true`, which **wipes `junior_sysadmin/static/`** — including
+the vendored `vnc-viewer.js` and the old vanilla `app.js`/`style.css`/`index.html`. Move the
+vendored viewer out first so it survives (the old vanilla files are intentionally replaced by
+the React bundle from here on — this branch is cutting over to the new UI):
+
+```bash
+mkdir -p web/src/vendor
+git mv junior_sysadmin/static/vnc-viewer.js web/src/vendor/vnc-viewer.js
+```
+
+(Task 10 will add the `.d.ts` shim and `VncConsole`; the file itself is moved here.)
+
+- [ ] **Step 6: Verify the build produces the committed bundle**
 
 Run: `cd web && pnpm run build`
-Expected: PASS; files appear at `junior_sysadmin/static/index.html` and `junior_sysadmin/static/assets/*.js`. The built `index.html` references `/static/assets/…`.
+Expected: PASS; `junior_sysadmin/static/` now contains `index.html` + `assets/*.js` (the old
+vanilla `app.js`/`style.css` and old `index.html` are gone — replaced). The built `index.html`
+references `/static/assets/…`.
 
-- [ ] **Step 6: Verify Vitest runs**
+- [ ] **Step 7: Verify Vitest runs**
 
 Run: `cd web && pnpm exec vitest run`
 Expected: "No test files found" (exit 0) — toolchain works.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
+
+`git add -A` stages the new bundle, the removed vanilla files, and the moved vendor file:
 
 ```bash
-git add web/src/main.tsx web/src/App.tsx web/src/styles.css web/vitest.setup.ts junior_sysadmin/static
-git commit -m "build: mountable React shell + committed Vite bundle"
+git add -A junior_sysadmin/static web/src web/vitest.setup.ts
+git commit -m "build: mountable React shell + committed Vite bundle; vendor vnc-viewer"
 ```
+
+Verify the commit removed `static/app.js` + `static/style.css` and added `web/src/vendor/vnc-viewer.js`:
+`git show --stat HEAD | grep -E 'app.js|style.css|vnc-viewer'`.
 
 ---
 
@@ -1031,12 +1052,9 @@ git commit -m "feat(web): port UI atoms (tokens, icons, components) to TS"
 - Create: `web/src/console/VncConsole.tsx`, `web/src/vendor/vnc-viewer.js` (moved), `web/src/vendor/vnc-viewer.d.ts`
 - Source: `app-views.jsx` (PageHeader), `app-views2.jsx` (RowCard, Thumb, LifecycleRail, CreateBar, EditBar, Empty)
 
-- [ ] **Step 1: Move the vendored viewer (no source edits)**
+- [ ] **Step 1: Add the vendored viewer's type shim (the .js was already moved in Task 2)**
 
-```bash
-git mv junior_sysadmin/static/vnc-viewer.js web/src/vendor/vnc-viewer.js
-```
-
+`web/src/vendor/vnc-viewer.js` is already in place (relocated in Task 2). Do **not** edit it.
 The file is an IIFE that assigns `window.VNCViewer = VNCViewer` (it is **not** an ES module).
 Do **not** edit it. Instead, import it for its side effect and read the global. Add a type
 shim that augments `Window` — `web/src/vendor/vnc-viewer.d.ts`:
@@ -1497,17 +1515,20 @@ git commit -m "feat(web): self-host IBM Plex Sans + Mono"
 - Build: regenerate `junior_sysadmin/static/`
 - Modify: root `README.md` (web app section + dev/build instructions), add `web/README.md`
 
-- [ ] **Step 1: Confirm the old vanilla files are obsolete**
+- [ ] **Step 1: Confirm the old vanilla files are already gone**
 
-The old `static/index.html` is overwritten by the Vite build (Task 2). Remove the leftover
-vanilla `app.js` and the 26-line hand-written `style.css` (Vite emits its own CSS under
-`assets/`). `vnc-viewer.js` already moved in Task 10.
+The `emptyOutDir` build in Task 2 already removed `static/app.js`, `static/style.css`, and the
+old `static/index.html`, and `vnc-viewer.js` was moved to `web/src/vendor/` in Task 2. Verify
+nothing vanilla lingers:
 
 ```bash
-git rm junior_sysadmin/static/app.js junior_sysadmin/static/style.css
+ls junior_sysadmin/static            # expect: index.html + assets/ only
+git ls-files junior_sysadmin/static  # expect: index.html + assets/* only (no app.js/style.css/vnc-viewer.js)
 ```
 
-- [ ] **Step 2: Rebuild the committed bundle**
+If any stray vanilla file is still tracked, `git rm` it now. Otherwise nothing to remove.
+
+- [ ] **Step 2: Rebuild the committed bundle (clean)**
 
 Run: `cd web && pnpm run build`
 Expected: `junior_sysadmin/static/` contains only `index.html` + `assets/*` (no stray vanilla files).
