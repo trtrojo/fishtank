@@ -161,7 +161,7 @@
       this._bindInputEvents();
       this._startFpsCounter();
 
-      if (this._opts.autoConnect && this._sessionId) {
+      if (this._opts.autoConnect && (this._sessionId || this._opts.basePath)) {
         this.connect();
       }
     }
@@ -405,7 +405,7 @@
     async connect(sessionId) {
       if (this._destroyed) throw new Error('destroyed');
       if (sessionId) this._sessionId = sessionId;
-      if (!this._sessionId) throw new Error('VNCViewer: sessionId required');
+      if (!this._sessionId && !this._opts.basePath) throw new Error('VNCViewer: sessionId or basePath required');
 
       this._showOverlay('Connecting…');
       try {

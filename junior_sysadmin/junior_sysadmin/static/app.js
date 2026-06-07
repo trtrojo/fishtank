@@ -96,6 +96,7 @@ const goldenApi = {
 };
 
 function selectProject(slug) {
+  closeConsole();
   selectedSlug = slug;
   document.getElementById("goldens-title").textContent = `Goldens — ${slug}`;
   document.getElementById("goldens-hint").classList.add("hidden");
@@ -130,7 +131,10 @@ async function refreshGoldens() {
         }
       }));
     }
-    if (g.running) actions.append(mk("Stop", async () => { await goldenApi.stop(selectedSlug, g.id); refreshGoldens(); }));
+    if (g.running) {
+      actions.append(mk("Stop", async () => { await goldenApi.stop(selectedSlug, g.id); refreshGoldens(); }));
+      actions.append(mk("Console", () => openConsole(selectedSlug, g.id, g.name)));
+    }
     if (g.state === "ready") actions.append(mk("Clone", async () => {
       const name = prompt("New golden name for the rebuild:");
       if (name) { await goldenApi.clone(selectedSlug, g.id, name); refreshGoldens(); }
@@ -157,3 +161,23 @@ document.getElementById("golden-form").addEventListener("submit", async (ev) => 
   document.getElementById("golden-name").value = "";
   refreshGoldens();
 });
+
+// --- console ---
+let activeViewer = null;
+
+function openConsole(slug, gid, name) {
+  closeConsole();
+  document.getElementById("console-panel").classList.remove("hidden");
+  document.getElementById("console-title").textContent = `Console — ${name}`;
+  activeViewer = new VNCViewer("#console-host", {
+    basePath: `/api/projects/${slug}/goldens/${gid}/console`,
+    toolbar: true,
+  });
+}
+
+function closeConsole() {
+  if (activeViewer) { activeViewer.destroy(); activeViewer = null; }
+  document.getElementById("console-panel").classList.add("hidden");
+}
+
+document.getElementById("console-close").addEventListener("click", closeConsole);
