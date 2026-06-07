@@ -320,3 +320,15 @@ def reset_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
           f"Reset slot {s.name} (disk rebuilt, identity preserved)",
           severity="warning", affected=[s.deploy.overlay], now=now_iso)
     return s
+
+
+def reconcile_all(workspace_root: Path, runtime: Runtime) -> None:
+    """Reconcile every slot's runtime session across all labs (startup sweep)."""
+    projects_dir = Path(workspace_root) / "projects"
+    if not projects_dir.exists():
+        return
+    for lab_json in sorted(projects_dir.glob("*/lab.json")):
+        root = lab_json.parent
+        lab = read_lab(root)
+        for d in lab.slots:
+            sessions.reconcile(root, d["id"], runtime)

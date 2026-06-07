@@ -209,6 +209,8 @@ def delete_golden(workspace_root: Path, slug: str, golden_id: str, index: Index,
     g = _find(gs, golden_id)
     if sessions.is_running(root, golden_id, runtime):
         raise GoldenStateError("stop the builder before deleting")
+    if any(s.get("golden_id") == golden_id for s in lab.slots):
+        raise GoldenStateError("golden has bound slots; delete them first")
     affected = []
     if g.builder is not None:
         shutil.rmtree(root / "builds" / g.builder.build_id, ignore_errors=True)
