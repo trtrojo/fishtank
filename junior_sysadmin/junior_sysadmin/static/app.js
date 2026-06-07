@@ -60,6 +60,7 @@ document.getElementById("refresh").addEventListener("click", () => {
   refreshProjects();
   refreshGoldens();
   refreshSlots();
+  refreshPanel();
 });
 refreshProjects();
 
@@ -107,6 +108,7 @@ function selectProject(slug) {
   document.getElementById("slot-form").classList.remove("hidden");
   refreshGoldens();
   refreshSlots();
+  startPanel(slug);
 }
 
 async function refreshGoldens() {
@@ -275,3 +277,112 @@ function closeConsole() {
 }
 
 document.getElementById("console-close").addEventListener("click", closeConsole);
+
+// --- control panel ---
+const vmApi = {
+  list: (slug) => fetch(`/api/projects/${slug}/vms`).then((r) => r.json()),
+  power: (slug, action, vms) =>
+    fetch(`/api/projects/${slug}/power`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, vms }),
+    }).then((r) => r.json()),
+};
+
+const selectedVms = new Map();   // id -> {id, kind}
+let panelTimer = null;
+
+function _bulkBar() {
+  const bar = document.getElementById("bulk-bar");
+  document.getElementById("bulk-count").textContent = `${selectedVms.size} selected`;
+  bar.classList.toggle("hidden", selectedVms.size === 0);
+}
+
+async function refreshPanel() {
+  if (!selectedSlug) return;
+  const vms = await vmApi.list(selectedSlug);
+  const grid = document.getElementById("vm-grid");
+  grid.innerHTML = "";
+  for (const vm of vms) {
+    const tile = document.createElement("div");
+    tile.className = "vm-tile";
+
+    const head = document.createElement("div");
+    head.className = "vm-tile-head";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = selectedVms.has(vm.id);
+    cb.onchange = () => {
+      if (cb.checked) selectedVms.set(vm.id, { id: vm.id, kind: vm.kind });
+      else selectedVms.delete(vm.id);
+      _bulkBar();
+    };
+    const label = document.createElement("span");
+    label.textContent = `${vm.name} [${vm.kind}/${vm.state}]${vm.running ? " ●" : " ○"}`;
+    head.append(cb, label);
+
+    const screen = document.createElement("div");
+    screen.className = "vm-screen";
+    if (vm.running) {
+      const img = document.createElement("img");
+      img.alt = vm.name;
+      img.src = `/api/projects/${selectedSlug}/${vm.kind}s/${vm.id}/console/screenshot?t=${Date.now()}`;
+      img.onclick = () => focusVm(vm);
+      screen.append(img);
+    } else {
+      screen.textContent = "(not running)";
+    }
+
+    tile.append(head, screen);
+    grid.append(tile);
+  }
+  _bulkBar();
+}
+
+function focusVm(vm) {
+  openConsole(selectedSlug, `${vm.kind}s`, vm.id, vm.name);
+  renderControlBar(vm);
+}
+
+function renderControlBar(vm) {
+  let bar = document.getElementById("focus-control-bar");
+  if (bar) bar.remove();
+  bar = document.createElement("div");
+  bar.id = "focus-control-bar";
+  bar.className = "bulk-bar";
+  const mk = (label, action, danger) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    if (danger) b.className = "danger";
+    b.onclick = async () => {
+      if (danger && !confirm(`${label} ${vm.name}?`)) return;
+      await vmApi.power(selectedSlug, action, [{ id: vm.id, kind: vm.kind }]);
+      refreshPanel();
+    };
+    return b;
+  };
+  bar.append(
+    mk("Shutdown", "shutdown"), mk("Reboot", "reboot"),
+    mk("Pause", "pause"), mk("Resume", "resume"),
+    mk("Ctrl+Alt+Del", "cad"), mk("Force off", "off", true),
+  );
+  document.getElementById("console-panel").append(bar);
+}
+
+document.getElementById("bulk-bar").addEventListener("click", async (ev) => {
+  const action = ev.target.dataset.bulk;
+  if (!action) return;
+  if (action === "off" && !confirm(`Force off ${selectedVms.size} VM(s)?`)) return;
+  const vms = [...selectedVms.values()];
+  await vmApi.power(selectedSlug, action, vms);
+  refreshPanel();
+});
+
+function startPanel(slug) {
+  document.getElementById("panel-title").textContent = `Control Panel — ${slug}`;
+  document.getElementById("panel-hint").classList.add("hidden");
+  selectedVms.clear();
+  refreshPanel();
+  if (panelTimer) clearInterval(panelTimer);
+  panelTimer = setInterval(refreshPanel, 3000);
+}
