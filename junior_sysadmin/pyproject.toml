@@ -12,6 +12,7 @@ dependencies = [
     "uvicorn>=0.29",
     "pillow>=10.0",
     "websockets>=12.0",
+    "pycdlib>=1.12",
 ]
 
 [project.optional-dependencies]
