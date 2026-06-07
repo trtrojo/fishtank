@@ -34,6 +34,10 @@ class GoldenStateError(GoldenError):
     pass
 
 
+class GoldenExistsError(GoldenError):
+    pass
+
+
 def _load(workspace_root: Path, slug: str) -> tuple[Path, Lab, list[Golden]]:
     root = paths.lab_root(workspace_root, slug)
     if not (root / "lab.json").exists():
@@ -80,6 +84,8 @@ def create_golden(workspace_root: Path, slug: str, name: str,
     gid = new_id("gld")
     build_id = new_id("bld")
     gslug = slugify(name)
+    if any(g.slug == gslug for g in goldens):
+        raise GoldenExistsError(gslug)
 
     iso_rel = f"isos/{install_iso_source.name}"
     iso_dst = root / iso_rel
@@ -225,13 +231,17 @@ def clone_to_rebuild(workspace_root: Path, slug: str, golden_id: str,
     if src.state != READY or src.disk is None:
         raise GoldenStateError("can only clone a ready golden")
 
+    new_slug = slugify(new_name)
+    if any(x.slug == new_slug for x in gs):
+        raise GoldenExistsError(new_slug)
+
     gid = new_id("gld")
     build_id = new_id("bld")
     builder_rel = f"builds/{build_id}/disk.qcow2"
     runtime.seal(root / src.disk, root / builder_rel)
 
     clone = Golden(
-        id=gid, name=new_name, slug=slugify(new_name), state=DRAFT,
+        id=gid, name=new_name, slug=new_slug, state=DRAFT,
         generalized=False, disk=None,
         hardware=dataclasses.replace(src.hardware),
         qemu=dataclasses.replace(src.qemu, extra_args=list(src.qemu.extra_args)),

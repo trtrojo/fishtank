@@ -76,3 +76,12 @@ def test_clone_requires_ready_source(env):
     workspace, idx, rt, g = env
     with pytest.raises(goldens.GoldenStateError):
         goldens.clone_to_rebuild(workspace, "corp-lab", g.id, "X", idx, rt)
+
+
+def test_clone_to_existing_name_rejected(env):
+    workspace, idx, rt, g = env
+    ready = goldens.finalize(workspace, "corp-lab", g.id, idx, rt,
+                             confirm_generalized=True)
+    # cloning to a name whose slug already exists must be rejected
+    with pytest.raises(goldens.GoldenExistsError):
+        goldens.clone_to_rebuild(workspace, "corp-lab", ready.id, "WinXP", idx, rt)

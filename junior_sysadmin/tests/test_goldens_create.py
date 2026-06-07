@@ -49,3 +49,11 @@ def test_create_golden_missing_iso_rejected(env):
     with pytest.raises(goldens.GoldenError):
         goldens.create_golden(workspace, "corp-lab", "X",
                               workspace / "no.iso", 10, idx, rt)
+
+
+def test_create_duplicate_golden_name_rejected(env):
+    workspace, idx, iso = env
+    rt = FakeRuntime()
+    goldens.create_golden(workspace, "corp-lab", "WinXP", iso, 10, idx, rt)
+    with pytest.raises(goldens.GoldenExistsError):
+        goldens.create_golden(workspace, "corp-lab", "WinXP", iso, 10, idx, rt)

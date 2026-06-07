@@ -111,6 +111,8 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
                                       index, runtime)
         except projects.ProjectNotFoundError:
             raise HTTPException(status_code=404, detail="project not found")
+        except goldens.GoldenExistsError:
+            raise HTTPException(status_code=409, detail="golden name already exists")
         except goldens.GoldenError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return g.to_dict()
@@ -169,6 +171,8 @@ def create_app(config: Config, runtime: Runtime | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="project not found")
         except goldens.GoldenNotFoundError:
             raise HTTPException(status_code=404, detail="golden not found")
+        except goldens.GoldenExistsError:
+            raise HTTPException(status_code=409, detail="golden name already exists")
         except goldens.GoldenStateError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return g.to_dict()

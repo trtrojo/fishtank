@@ -117,3 +117,10 @@ def test_golden_subroutes_missing_project_404(ctx):
     assert client.post("/api/projects/nope/goldens/gld_x/clone",
                        json={"name": "X"}).status_code == 404
     assert client.delete("/api/projects/nope/goldens/gld_x").status_code == 404
+
+
+def test_create_duplicate_golden_name_409(ctx):
+    client, rt, iso = ctx
+    _create(client, iso)
+    r = _create(client, iso)  # same name "WinXP"
+    assert r.status_code == 409

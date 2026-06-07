@@ -90,3 +90,17 @@ def test_qmp_execute_skips_async_events(tmp_path):
     rt = QemuRuntime()
     resp = rt.qmp_execute(sock, "query-status")
     assert resp["return"]["status"] == "paused"
+
+
+def test_process_alive_false_for_zombie():
+    import subprocess
+    import time
+    rt = QemuRuntime()
+    proc = subprocess.Popen(["true"])  # exits immediately; becomes a zombie (unreaped)
+    time.sleep(0.3)
+    try:
+        # /proc/<pid> still exists and os.kill(pid,0) succeeds for a zombie,
+        # but process_alive must treat a zombie as not alive.
+        assert rt.process_alive(proc.pid) is False
+    finally:
+        proc.wait()  # reap
