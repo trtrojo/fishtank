@@ -78,6 +78,20 @@ export const api = {
     power: (slug: string, action: string, vms: { id: string; kind: string }[]) =>
       req<{ results: { id: string; ok: boolean; error?: string }[] }>(`${P(slug)}/power`, post({ action, vms })),
   },
+  isos: {
+    list: (slug: string) =>
+      req<{ name: string; size: number; mounted_by: { kind: string; id: string; name: string }[] }[]>(`${P(slug)}/isos`),
+    upload: (slug: string, file: File) =>
+      req<{ name: string; size: number }>(
+        `${P(slug)}/isos?name=${encodeURIComponent(file.name)}`,
+        { method: "POST", body: file }),
+    remove: (slug: string, name: string) =>
+      req<void>(`${P(slug)}/isos/${encodeURIComponent(name)}`, del),
+  },
+  cd: {
+    set: (slug: string, b: { kind: string; id: string; iso: string | null }) =>
+      req<{ ok: boolean; applied_live: boolean }>(`${P(slug)}/cd`, post(b)),
+  },
   consoleBasePath: (slug: string, consoleSeg: string, id: string) =>
     `/api/projects/${slug}/${consoleSeg}/${id}/console`,
   screenshotUrl: (slug: string, consoleSeg: string, id: string, tick: number) =>

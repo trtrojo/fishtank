@@ -6,13 +6,13 @@ export type Theme = "dark" | "light";
 export interface Golden {
   id: string; name: string; os: string;
   state: "draft" | "ready"; running: boolean; vnc?: number; size: number;
-  transition?: string | null;
+  cd: string | null; transition?: string | null;
 }
 export interface Slot {
   id: string; name: string; host: string; goldenId: string; golden: string;
   role: string | null; mac: string;
   state: "empty" | "deployed"; running: boolean; vnc?: number;
-  transition?: string | null;
+  cd: string | null; transition?: string | null;
 }
 export interface Snapshot {
   id: string; label: string; description: string;

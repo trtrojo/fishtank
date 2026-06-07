@@ -55,3 +55,36 @@ test("managements.create posts ram/cpu/external_nic", async () => {
   const [, opts] = (f as any).mock.calls[0];
   expect(JSON.parse(opts.body)).toMatchObject({ ram_mb: 2048, cpu: 2, external_nic: { mode: "user" } });
 });
+
+test("isos.list GETs the library", async () => {
+  const f = mockFetch([{ name: "a.iso", size: 10 }]);
+  await api.isos.list("rt");
+  expect(f).toHaveBeenCalledWith("/api/projects/rt/isos", undefined);
+});
+
+test("isos.upload POSTs raw file body with name query", async () => {
+  const f = mockFetch({ name: "a.iso", size: 3 });
+  const file = new File([new Uint8Array([1, 2, 3])], "a.iso");
+  await api.isos.upload("rt", file);
+  const [url, opts] = (f as any).mock.calls[0];
+  expect(url).toBe("/api/projects/rt/isos?name=a.iso");
+  expect(opts.method).toBe("POST");
+  expect(opts.body).toBe(file);
+});
+
+test("isos.remove DELETEs the file", async () => {
+  const f = mockFetch({}, true, 204);
+  await api.isos.remove("rt", "a.iso");
+  const [url, opts] = (f as any).mock.calls[0];
+  expect(url).toBe("/api/projects/rt/isos/a.iso");
+  expect(opts.method).toBe("DELETE");
+});
+
+test("cd.set POSTs kind/id/iso", async () => {
+  const f = mockFetch({ ok: true, applied_live: true });
+  await api.cd.set("rt", { kind: "management", id: "m1", iso: "isos/x.iso" });
+  const [url, opts] = (f as any).mock.calls[0];
+  expect(url).toBe("/api/projects/rt/cd");
+  expect(opts.method).toBe("POST");
+  expect(JSON.parse(opts.body)).toEqual({ kind: "management", id: "m1", iso: "isos/x.iso" });
+});
