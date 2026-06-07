@@ -10,3 +10,5 @@ body { margin: 0; }
            gap: 0.5rem; padding: 0.4rem 0; border-bottom: 1px solid #8884; }
 .link { cursor: pointer; text-decoration: underline; }
 button { cursor: pointer; padding: 0.35rem 0.7rem; }
+.muted { color: #8888; }
+.hidden { display: none; }

@@ -12,3 +12,6 @@ __pycache__/
 
 # Local virtualenv
 .venv/
+
+# Host-specific runtime files (pid/qmp/log), excluded from the portable set
+run/

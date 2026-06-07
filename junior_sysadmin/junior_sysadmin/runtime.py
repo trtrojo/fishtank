@@ -1,0 +1,188 @@
+"""The Runtime port: the single seam between domain logic and external processes
+(qemu-img, qemu-system, QMP, PID/cmdline inspection).
+
+build_qemu_argv is pure and unit-tested directly. QemuRuntime is the real
+implementation; tests use an in-memory FakeRuntime (tests/fakes.py). Domain code
+depends only on the Runtime Protocol, never on subprocess directly.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+
+@dataclass
+class LaunchSpec:
+    name: str                       # ownership marker, e.g. "junior:gld_01"
+    disk: str                       # absolute path to the VM disk
+    vnc_display: int                # QEMU VNC display N -> TCP 5900+N on loopback
+    qmp_path: str                   # absolute path to the QMP unix socket
+    disk_bus: str = "ide"
+    nic_model: str = "rtl8139"
+    ram_mb: int = 512
+    cpu: int = 1
+    cd_iso: str | None = None       # absolute path or None
+    nat: bool = False               # build-time user-mode NIC (internet)
+    accel: str | None = None        # e.g. "tcg"; None lets QEMU choose
+    extra_args: list = field(default_factory=list)
+
+
+def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -> list[str]:
+    argv = [qemu_binary, "-name", spec.name, "-m", str(spec.ram_mb),
+            "-smp", str(spec.cpu)]
+    if spec.accel:
+        argv += ["-accel", spec.accel]
+    argv += ["-drive", f"file={spec.disk},if={spec.disk_bus},format=qcow2"]
+    if spec.cd_iso:
+        argv += ["-drive", f"file={spec.cd_iso},media=cdrom", "-boot", "order=dc"]
+    if spec.nat:
+        argv += ["-netdev", "user,id=net0",
+                 "-device", f"{spec.nic_model},netdev=net0"]
+    else:
+        argv += ["-nic", "none"]
+    argv += ["-vga", "std",
+             "-vnc", f"127.0.0.1:{spec.vnc_display}",
+             "-qmp", f"unix:{spec.qmp_path},server,nowait"]
+    argv += list(spec.extra_args)
+    return argv
+
+
+class QmpError(Exception):
+    pass
+
+
+class Runtime(Protocol):
+    """The external-process port. Implemented by QemuRuntime (real) and
+    FakeRuntime (tests)."""
+
+    def create_disk(self, path: Path, size_gb: int) -> None: ...
+    def create_overlay(self, path: Path, backing: Path) -> None: ...
+    def seal(self, src: Path, dst: Path) -> None: ...
+    def launch(self, spec: LaunchSpec) -> int: ...
+    def process_alive(self, pid: int) -> bool: ...
+    def process_cmdline(self, pid: int) -> list[str] | None: ...
+    def terminate(self, pid: int, force: bool = False) -> None: ...
+    def qmp_execute(self, qmp_path: Path, command: str,
+                    arguments: dict | None = None) -> dict: ...
+
+
+class QemuRuntime:
+    """Real Runtime backed by qemu-img, qemu-system, /proc, signals, and QMP."""
+
+    def __init__(self, qemu_binary: str = "qemu-system-x86_64",
+                 qemu_img: str = "qemu-img", qmp_timeout: float = 5.0) -> None:
+        self.qemu_binary = qemu_binary
+        self.qemu_img = qemu_img
+        self.qmp_timeout = qmp_timeout
+
+    # --- disk ops -------------------------------------------------------
+    def create_disk(self, path: Path, size_gb: int) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([self.qemu_img, "create", "-f", "qcow2",
+                        str(path), f"{size_gb}G"], check=True,
+                       capture_output=True)
+
+    def create_overlay(self, path: Path, backing: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([self.qemu_img, "create", "-f", "qcow2",
+                        "-b", str(backing), "-F", "qcow2", str(path)],
+                       check=True, capture_output=True)
+
+    def seal(self, src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([self.qemu_img, "convert", "-O", "qcow2",
+                        str(src), str(dst)], check=True, capture_output=True)
+
+    # --- process ops ----------------------------------------------------
+    def launch(self, spec: LaunchSpec) -> int:
+        argv = build_qemu_argv(spec, self.qemu_binary)
+        log = Path(spec.qmp_path).with_suffix(".log")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        out = open(log, "ab")
+        proc = subprocess.Popen(argv, stdout=out, stderr=out,
+                                start_new_session=True)
+        out.close()  # child inherited its own fd copy; release the parent's
+        return proc.pid
+
+    def process_alive(self, pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        # A zombie passes os.kill(pid, 0) but is functionally dead.
+        try:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+            for line in status.splitlines():
+                if line.startswith("State:") and "(zombie)" in line:
+                    return False
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        return True
+
+    def process_cmdline(self, pid: int) -> list[str] | None:
+        try:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        parts = raw.split(b"\x00")
+        return [p.decode("utf-8", "replace") for p in parts if p]
+
+    def terminate(self, pid: int, force: bool = False) -> None:
+        if not self.process_alive(pid):
+            return
+        try:
+            os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    # --- QMP ------------------------------------------------------------
+    def qmp_execute(self, qmp_path: Path, command: str,
+                    arguments: dict | None = None) -> dict:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.qmp_timeout)
+        try:
+            sock.connect(str(qmp_path))
+        except OSError as exc:
+            sock.close()
+            raise QmpError(f"QMP connect failed for {qmp_path}: {exc}") from exc
+        f = sock.makefile("rwb", buffering=0)
+        try:
+            f.readline()  # greeting
+            self._qmp_send(f, "qmp_capabilities")
+            self._qmp_read(f)
+            self._qmp_send(f, command, arguments)
+            return self._qmp_read(f)
+        finally:
+            f.close()
+            sock.close()
+
+    @staticmethod
+    def _qmp_send(f, command: str, arguments: dict | None = None) -> None:
+        msg = {"execute": command}
+        if arguments is not None:
+            msg["arguments"] = arguments
+        f.write((json.dumps(msg) + "\n").encode())
+
+    @staticmethod
+    def _qmp_read(f) -> dict:
+        while True:
+            line = f.readline()
+            if not line:
+                raise QmpError("QMP connection closed unexpectedly")
+            msg = json.loads(line)
+            if "event" in msg:  # skip async events, wait for a return/error
+                continue
+            if "error" in msg:
+                raise QmpError(str(msg["error"]))
+            return msg
