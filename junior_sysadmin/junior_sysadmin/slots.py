@@ -6,6 +6,7 @@ port and the answer_media generator.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -159,3 +160,67 @@ def delete_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
     _emit(root, slug, index, slot_id, "slot.delete",
           f"Deleted slot {s.name}", severity="warning",
           affected=[f"slots/{s.name}"], now=now_iso)
+
+
+def _subst_vars(slot: Slot, project_slug: str, golden: Golden) -> dict:
+    parts = slot.identity.mac.split(":")
+    index = (int(parts[4], 16) << 8) | int(parts[5], 16)
+    return {
+        "hostname": slot.hostname, "mac": slot.identity.mac, "slot": slot.name,
+        "index": index, "project": project_slug, "golden": golden.slug,
+    }
+
+
+def deploy_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
+                runtime: Runtime, now_iso: str | None = None) -> Slot:
+    root, lab, slot_list = _load(workspace_root, slug)
+    s = _find(slot_list, slot_id)
+    if s.state != EMPTY:
+        raise SlotStateError("deploy is only valid from the empty state")
+    if sessions.is_running(root, slot_id, runtime):
+        raise SlotStateError("stop the slot before deploying")
+    golden = _golden(lab, s.golden_id)
+    if golden.state != READY or golden.disk is None:
+        raise SlotStateError("the bound golden must be ready before deploy")
+
+    overlay_rel = f"slots/{s.name}/overlay.qcow2"
+    overlay_abs = root / overlay_rel
+    backing_rel = os.path.relpath(root / golden.disk, overlay_abs.parent)
+    runtime.create_overlay(overlay_abs, Path(backing_rel))
+
+    answer_built = None
+    if s.identity.answer_media is not None:
+        am = s.identity.answer_media
+        data = answer_media.build_media(am.files, am.mount_format,
+                                        _subst_vars(s, lab.project.slug, golden))
+        answer_built = f"slots/{s.name}/{answer_media.media_filename(am.mount_format)}"
+        (root / answer_built).parent.mkdir(parents=True, exist_ok=True)
+        (root / answer_built).write_bytes(data)
+
+    s.state = DEPLOYED
+    s.deploy = Deploy(overlay=overlay_rel, answer_built=answer_built,
+                      first_boot_done=False)
+    _save(root, lab, slot_list)
+    affected = [overlay_rel] + ([answer_built] if answer_built else [])
+    _emit(root, slug, index, slot_id, "slot.deploy",
+          f"Deployed slot {s.name} from {golden.slug}", affected=affected,
+          now=now_iso)
+    return s
+
+
+def undeploy_slot(workspace_root: Path, slug: str, slot_id: str, index: Index,
+                  runtime: Runtime, now_iso: str | None = None) -> Slot:
+    root, lab, slot_list = _load(workspace_root, slug)
+    s = _find(slot_list, slot_id)
+    if s.state != DEPLOYED:
+        raise SlotStateError("undeploy is only valid from the deployed state")
+    if sessions.is_running(root, slot_id, runtime):
+        raise SlotStateError("stop the slot before undeploying")
+    shutil.rmtree(root / "slots" / s.name, ignore_errors=True)
+    s.state = EMPTY
+    s.deploy = None
+    _save(root, lab, slot_list)
+    _emit(root, slug, index, slot_id, "slot.undeploy",
+          f"Undeployed slot {s.name} (identity preserved)", severity="warning",
+          affected=[f"slots/{s.name}"], now=now_iso)
+    return s

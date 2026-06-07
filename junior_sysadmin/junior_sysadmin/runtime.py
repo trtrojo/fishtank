@@ -108,9 +108,12 @@ class QemuRuntime:
 
     def create_overlay(self, path: Path, backing: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Run from the overlay's directory so a relative `backing` reference is
+        # stored in the qcow2 header (portable) and resolves for the create-time
+        # probe. `path` is absolute, so cwd does not affect the output location.
         subprocess.run([self.qemu_img, "create", "-f", "qcow2",
                         "-b", str(backing), "-F", "qcow2", str(path)],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, cwd=str(path.parent))
 
     def seal(self, src: Path, dst: Path) -> None:
         dst.parent.mkdir(parents=True, exist_ok=True)
