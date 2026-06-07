@@ -282,6 +282,25 @@ const mvmApi = {
   remove: (slug, mid) => fetch(`/api/projects/${slug}/managements/${mid}`, { method: "DELETE" }),
 };
 
+const snapApi = {
+  create: (slug, mid, label) =>
+    fetch(`/api/projects/${slug}/managements/${mid}/snapshots`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label }),
+    }),
+  restore: (slug, mid, sid) =>
+    fetch(`/api/projects/${slug}/managements/${mid}/snapshots/${sid}/restore`, { method: "POST" }),
+  remove: (slug, mid, sid) =>
+    fetch(`/api/projects/${slug}/managements/${mid}/snapshots/${sid}`, { method: "DELETE" }),
+  protect: (slug, mid, sid, prot) =>
+    fetch(`/api/projects/${slug}/managements/${mid}/snapshots/${sid}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ protected: prot }),
+    }),
+};
+
 async function refreshMvms() {
   if (!selectedSlug) return;
   const mvms = await mvmApi.list(selectedSlug);
@@ -308,7 +327,48 @@ async function refreshMvms() {
         if (confirm(`Delete management VM ${m.name}?`)) { await mvmApi.remove(selectedSlug, m.id); refreshMvms(); }
       }));
     }
+    if (!m.running) {
+      actions.append(mk("Snapshot", async () => {
+        const lbl = prompt("Snapshot label?");
+        if (!lbl) return;
+        const r = await snapApi.create(selectedSlug, m.id, lbl);
+        if (!r.ok) alert((await r.json()).detail);
+        refreshMvms();
+      }));
+    }
     li.append(label, actions);
+    if (m.snapshots && m.snapshots.length) {
+      const snaps = document.createElement("ul");
+      snaps.className = "list";
+      for (const s of m.snapshots) {
+        const sli = document.createElement("li");
+        const slabel = document.createElement("span");
+        const marks = (s.id === m.current_parent ? " ●" : "") + (s.protected ? " 🔒" : "");
+        slabel.textContent = `${s.label}${marks}`;
+        const sact = document.createElement("span");
+        if (!m.running) {
+          sact.append(mk("Restore", async () => {
+            if (confirm(`Restore ${m.name} to '${s.label}'? Current changes are discarded.`)) {
+              const r = await snapApi.restore(selectedSlug, m.id, s.id);
+              if (!r.ok) alert((await r.json()).detail);
+              refreshMvms();
+            }
+          }));
+        }
+        sact.append(mk(s.protected ? "Unprotect" : "Protect", async () => {
+          await snapApi.protect(selectedSlug, m.id, s.id, !s.protected);
+          refreshMvms();
+        }));
+        sact.append(mk("Delete", async () => {
+          const r = await snapApi.remove(selectedSlug, m.id, s.id);
+          if (!r.ok) alert((await r.json()).detail);
+          refreshMvms();
+        }));
+        sli.append(slabel, sact);
+        snaps.append(sli);
+      }
+      li.append(snaps);
+    }
     ul.append(li);
   }
 }

@@ -82,6 +82,15 @@ class StopMvm(BaseModel):
     force: bool = False
 
 
+class CreateSnapshot(BaseModel):
+    label: str
+    description: str = ""
+
+
+class ProtectSnapshot(BaseModel):
+    protected: bool
+
+
 class PowerRequest(BaseModel):
     action: str
     vms: list[dict]          # [{"id": str, "kind": "golden"|"slot"}]
@@ -482,6 +491,59 @@ def create_app(config: Config, runtime: Runtime | None = None,
             raise HTTPException(status_code=404, detail="management VM not found")
         console.close(mid)
         return {"stopped": True}
+
+    @app.post("/api/projects/{slug}/managements/{mid}/snapshots", status_code=201)
+    def create_snapshot(slug: str, mid: str, body: CreateSnapshot) -> dict:
+        try:
+            s = management.snapshot_mvm(config.workspace_root, slug, mid, index,
+                                        runtime, label=body.label,
+                                        description=body.description)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="management VM not found")
+        except management.MgmtStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        except management.MgmtError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return s.to_dict()
+
+    @app.post("/api/projects/{slug}/managements/{mid}/snapshots/{sid}/restore")
+    def restore_snapshot(slug: str, mid: str, sid: str) -> dict:
+        try:
+            m = management.restore_mvm(config.workspace_root, slug, mid, index,
+                                       runtime, sid)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="snapshot or VM not found")
+        except management.MgmtStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return m.to_dict()
+
+    @app.delete("/api/projects/{slug}/managements/{mid}/snapshots/{sid}",
+                status_code=204)
+    def remove_snapshot(slug: str, mid: str, sid: str) -> None:
+        try:
+            management.delete_snapshot(config.workspace_root, slug, mid, index, sid)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="snapshot or VM not found")
+        except management.MgmtStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.patch("/api/projects/{slug}/managements/{mid}/snapshots/{sid}")
+    def protect_snapshot(slug: str, mid: str, sid: str,
+                         body: ProtectSnapshot) -> dict:
+        try:
+            s = management.set_snapshot_protected(config.workspace_root, slug, mid,
+                                                  index, sid, body.protected)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="snapshot or VM not found")
+        return s.to_dict()
 
     @app.get("/")
     def root() -> FileResponse:
