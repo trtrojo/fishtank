@@ -65,7 +65,7 @@ def set_cd(workspace_root: Path, slug: str, kind: str, vm_id: str, index: Index,
     if kind not in _KIND_LIST:
         raise MediaError(f"unknown VM kind {kind!r}")
     root = paths.lab_root(workspace_root, slug)
-    if not root.exists():
+    if not (root / "lab.json").exists():
         from .projects import ProjectNotFoundError
         raise ProjectNotFoundError(slug)
     if cd_rel is not None:
@@ -82,9 +82,10 @@ def set_cd(workspace_root: Path, slug: str, kind: str, vm_id: str, index: Index,
     applied = False
     if sessions.is_running(root, vm_id, runtime):
         s = sessions.read_session(root, vm_id)
-        iso_abs = str(resolve_iso(root, cd_rel)) if cd_rel else None
-        runtime.change_medium(Path(s["qmp"]), iso_abs)
-        applied = True
+        if s is not None:
+            iso_abs = str(resolve_iso(root, cd_rel)) if cd_rel else None
+            runtime.change_medium(Path(s["qmp"]), iso_abs)
+            applied = True
 
     message = "Ejected CD" if cd_rel is None else f"Mounted {cd_rel}"
     _emit(root, slug, index, kind, vm_id, message, now_iso)
