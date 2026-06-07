@@ -79,3 +79,50 @@ def test_restore_requires_stopped(env):
     management.start_mvm(workspace, "corp-lab", m.id, idx, rt)
     with pytest.raises(management.MgmtStateError):
         management.restore_mvm(workspace, "corp-lab", m.id, idx, rt, a.id)
+
+
+def test_delete_leaf_snapshot(env):
+    workspace, idx, rt, m = env
+    root = workspace / "projects" / "corp-lab"
+    a = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="a")
+    b = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="b")
+    # restore to A so B is a childless leaf the active no longer overlays
+    management.restore_mvm(workspace, "corp-lab", m.id, idx, rt, a.id)
+    management.delete_snapshot(workspace, "corp-lab", m.id, idx, b.id,
+                              now_iso="2026-06-07T02:00:00Z")
+    assert not (root / b.disk).exists()
+    st = management.mvm_status(workspace, "corp-lab", m.id, rt)
+    assert [s["id"] for s in st["snapshots"]] == [a.id]
+    assert any(e["operation"] == "mvm.snapshot.delete" for e in idx.list_events())
+
+
+def test_delete_rejects_snapshot_with_child(env):
+    workspace, idx, rt, m = env
+    a = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="a")
+    management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="b")  # child of A
+    with pytest.raises(management.MgmtStateError):
+        management.delete_snapshot(workspace, "corp-lab", m.id, idx, a.id)
+
+
+def test_delete_rejects_current_active_parent(env):
+    workspace, idx, rt, m = env
+    a = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="a")
+    # active overlays A (current_parent == a) -> not deletable
+    with pytest.raises(management.MgmtStateError):
+        management.delete_snapshot(workspace, "corp-lab", m.id, idx, a.id)
+
+
+def test_protected_snapshot_cannot_be_deleted(env):
+    workspace, idx, rt, m = env
+    a = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="a")
+    b = management.snapshot_mvm(workspace, "corp-lab", m.id, idx, rt, label="b")
+    management.restore_mvm(workspace, "corp-lab", m.id, idx, rt, a.id)  # b now a leaf
+    out = management.set_snapshot_protected(workspace, "corp-lab", m.id, idx, b.id, True)
+    assert out.protected is True
+    with pytest.raises(management.MgmtStateError):
+        management.delete_snapshot(workspace, "corp-lab", m.id, idx, b.id)
+    # unprotect -> deletable again
+    management.set_snapshot_protected(workspace, "corp-lab", m.id, idx, b.id, False)
+    management.delete_snapshot(workspace, "corp-lab", m.id, idx, b.id)
+    st = management.mvm_status(workspace, "corp-lab", m.id, rt)
+    assert [s["id"] for s in st["snapshots"]] == [a.id]

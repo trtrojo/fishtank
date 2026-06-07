@@ -266,3 +266,37 @@ def restore_mvm(workspace_root: Path, slug: str, mvm_id: str, index: Index,
           f"Restored {m.name} to snapshot '{s.label}'",
           severity="warning", affected=[m.active_disk], now=now_iso)
     return m
+
+
+def delete_snapshot(workspace_root: Path, slug: str, mvm_id: str, index: Index,
+                    snapshot_id: str, now_iso: str | None = None) -> None:
+    """Delete a snapshot only when nothing depends on it: no child snapshot, not
+    the current active's parent, and not protected. Those guarantee the snapshot
+    is absent from the active backing chain, so removing its file is safe."""
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    s = _find_snapshot(m, snapshot_id)
+    if s.protected:
+        raise MgmtStateError("snapshot is protected")
+    if any(o.parent == snapshot_id for o in m.snapshots) or m.current_parent == snapshot_id:
+        raise MgmtStateError("snapshot has children; delete leaves only")
+    (root / s.disk).unlink(missing_ok=True)
+    m.snapshots = [o for o in m.snapshots if o.id != snapshot_id]
+    _save(root, lab, mvms)
+    _emit(root, slug, index, mvm_id, "mvm.snapshot.delete",
+          f"Deleted snapshot '{s.label}' of {m.name}",
+          severity="warning", affected=[s.disk], now=now_iso)
+
+
+def set_snapshot_protected(workspace_root: Path, slug: str, mvm_id: str,
+                           index: Index, snapshot_id: str, protected: bool,
+                           now_iso: str | None = None) -> Snapshot:
+    root, lab, mvms = _load(workspace_root, slug)
+    m = _find(mvms, mvm_id)
+    s = _find_snapshot(m, snapshot_id)
+    s.protected = protected
+    _save(root, lab, mvms)
+    _emit(root, slug, index, mvm_id, "mvm.snapshot.protect",
+          f"{'Protected' if protected else 'Unprotected'} snapshot '{s.label}'",
+          now=now_iso)
+    return s
