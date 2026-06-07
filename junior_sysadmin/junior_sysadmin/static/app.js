@@ -60,6 +60,7 @@ document.getElementById("refresh").addEventListener("click", () => {
   refreshProjects();
   refreshGoldens();
   refreshSlots();
+  refreshMvms();
   refreshPanel();
 });
 refreshProjects();
@@ -106,8 +107,12 @@ function selectProject(slug) {
   document.getElementById("slots-title").textContent = `Slots — ${slug}`;
   document.getElementById("slots-hint").classList.add("hidden");
   document.getElementById("slot-form").classList.remove("hidden");
+  document.getElementById("mvm-title").textContent = `Management VMs — ${slug}`;
+  document.getElementById("mvm-hint").classList.add("hidden");
+  document.getElementById("mvm-form").classList.remove("hidden");
   refreshGoldens();
   refreshSlots();
+  refreshMvms();
   startPanel(slug);
 }
 
@@ -256,6 +261,75 @@ document.getElementById("slot-form").addEventListener("submit", async (ev) => {
   document.getElementById("slot-name").value = "";
   document.getElementById("slot-hostname").value = "";
   refreshSlots();
+});
+
+// --- management VMs ---
+const mvmApi = {
+  list: (slug) => fetch(`/api/projects/${slug}/management`).then((r) => r.json()),
+  create: (slug, body) =>
+    fetch(`/api/projects/${slug}/management`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  start: (slug, mid) => fetch(`/api/projects/${slug}/management/${mid}/start`, { method: "POST" }),
+  stop: (slug, mid) =>
+    fetch(`/api/projects/${slug}/management/${mid}/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true }),
+    }),
+  remove: (slug, mid) => fetch(`/api/projects/${slug}/management/${mid}`, { method: "DELETE" }),
+};
+
+async function refreshMvms() {
+  if (!selectedSlug) return;
+  const mvms = await mvmApi.list(selectedSlug);
+  const ul = document.getElementById("mvms");
+  ul.innerHTML = "";
+  for (const m of mvms) {
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    const where = m.running && m.session ? ` — VNC 127.0.0.1:${m.session.vnc_port}` : "";
+    label.textContent = `${m.name} [${m.running ? "running" : "stopped"}]${where}`;
+    const actions = document.createElement("span");
+    const mk = (text, fn) => {
+      const b = document.createElement("button");
+      b.textContent = text;
+      b.onclick = fn;
+      return b;
+    };
+    if (m.running) {
+      actions.append(mk("Stop", async () => { await mvmApi.stop(selectedSlug, m.id); refreshMvms(); }));
+      actions.append(mk("Console", () => openConsole(selectedSlug, "management", m.id, m.name)));
+    } else {
+      actions.append(mk("Start", async () => { await mvmApi.start(selectedSlug, m.id); refreshMvms(); }));
+      actions.append(mk("Delete", async () => {
+        if (confirm(`Delete management VM ${m.name}?`)) { await mvmApi.remove(selectedSlug, m.id); refreshMvms(); }
+      }));
+    }
+    li.append(label, actions);
+    ul.append(li);
+  }
+}
+
+document.getElementById("mvm-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!selectedSlug) return;
+  const iso = document.getElementById("mvm-iso").value.trim();
+  const nat = document.getElementById("mvm-nat").checked;
+  const body = {
+    name: document.getElementById("mvm-name").value.trim(),
+    install_iso: iso || null,
+    disk_size_gb: Number(document.getElementById("mvm-size").value) || 20,
+    external_nic: nat ? { mode: "user" } : null,
+  };
+  if (!body.name) return;
+  const r = await mvmApi.create(selectedSlug, body);
+  if (!r.ok) alert((await r.json()).detail);
+  document.getElementById("mvm-name").value = "";
+  document.getElementById("mvm-iso").value = "";
+  refreshMvms();
 });
 
 // --- console ---
