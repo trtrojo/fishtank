@@ -61,3 +61,42 @@ def test_snapshot_missing_project_404(ctx):
     client, rt, mid = ctx
     r = client.post("/api/projects/nope/managements/m/snapshots", json={"label": "a"})
     assert r.status_code == 404
+
+
+def test_delete_leaf_snapshot(ctx):
+    client, rt, mid = ctx
+    a = _snap(client, mid, "a").json()["id"]
+    b = _snap(client, mid, "b").json()["id"]
+    client.post(f"/api/projects/corp-lab/managements/{mid}/snapshots/{a}/restore")
+    r = client.delete(f"/api/projects/corp-lab/managements/{mid}/snapshots/{b}")
+    assert r.status_code == 204
+    m = client.get(f"/api/projects/corp-lab/managements/{mid}").json()
+    assert [s["id"] for s in m["snapshots"]] == [a]
+
+
+def test_delete_snapshot_with_children_409(ctx):
+    client, rt, mid = ctx
+    a = _snap(client, mid, "a").json()["id"]
+    _snap(client, mid, "b")            # child of a; current_parent advances to b
+    r = client.delete(f"/api/projects/corp-lab/managements/{mid}/snapshots/{a}")
+    assert r.status_code == 409
+
+
+def test_protect_blocks_delete_then_unprotect_allows(ctx):
+    client, rt, mid = ctx
+    a = _snap(client, mid, "a").json()["id"]
+    b = _snap(client, mid, "b").json()["id"]
+    client.post(f"/api/projects/corp-lab/managements/{mid}/snapshots/{a}/restore")
+    r = client.patch(f"/api/projects/corp-lab/managements/{mid}/snapshots/{b}",
+                     json={"protected": True})
+    assert r.status_code == 200 and r.json()["protected"] is True
+    assert client.delete(f"/api/projects/corp-lab/managements/{mid}/snapshots/{b}").status_code == 409
+    client.patch(f"/api/projects/corp-lab/managements/{mid}/snapshots/{b}",
+                 json={"protected": False})
+    assert client.delete(f"/api/projects/corp-lab/managements/{mid}/snapshots/{b}").status_code == 204
+
+
+def test_delete_unknown_snapshot_404(ctx):
+    client, rt, mid = ctx
+    r = client.delete(f"/api/projects/corp-lab/managements/{mid}/snapshots/snp_x")
+    assert r.status_code == 404

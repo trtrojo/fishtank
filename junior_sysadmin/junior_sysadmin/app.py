@@ -521,6 +521,30 @@ def create_app(config: Config, runtime: Runtime | None = None,
             raise HTTPException(status_code=409, detail=str(exc))
         return m.to_dict()
 
+    @app.delete("/api/projects/{slug}/managements/{mid}/snapshots/{sid}",
+                status_code=204)
+    def remove_snapshot(slug: str, mid: str, sid: str) -> None:
+        try:
+            management.delete_snapshot(config.workspace_root, slug, mid, index, sid)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="snapshot or VM not found")
+        except management.MgmtStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.patch("/api/projects/{slug}/managements/{mid}/snapshots/{sid}")
+    def protect_snapshot(slug: str, mid: str, sid: str,
+                         body: ProtectSnapshot) -> dict:
+        try:
+            s = management.set_snapshot_protected(config.workspace_root, slug, mid,
+                                                  index, sid, body.protected)
+        except projects.ProjectNotFoundError:
+            raise HTTPException(status_code=404, detail="project not found")
+        except management.MgmtNotFoundError:
+            raise HTTPException(status_code=404, detail="snapshot or VM not found")
+        return s.to_dict()
+
     @app.get("/")
     def root() -> FileResponse:
         return FileResponse(_STATIC_DIR / "index.html")
