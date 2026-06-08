@@ -82,6 +82,10 @@ def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -
         argv += ["-drive", f"file={spec.floppy},if=floppy,format=raw"]
     for cd in spec.cds:
         argv += ["-drive", f"file={cd['file']},media=cdrom,id={cd['id']}"]
+    # USB tablet = absolute pointer, so the VNC cursor maps 1:1 with the host
+    # instead of drifting like a relative PS/2 mouse. -usb adds the UHCI bus it
+    # needs (USB 1.1, widely supported by the Windows guests this manages).
+    argv += ["-usb", "-device", "usb-tablet"]
     argv += ["-vga", "std",
              "-vnc", f"127.0.0.1:{spec.vnc_display}",
              "-qmp", f"unix:{spec.qmp_path},server,nowait"]

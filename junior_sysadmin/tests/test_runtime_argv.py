@@ -62,6 +62,14 @@ def test_cd_boot_requests_boot_order():
     assert ("-boot", "order=dc") in _pairs(argv)
 
 
+def test_usb_tablet_for_absolute_pointer():
+    # A USB tablet gives the guest an absolute pointing device so the VNC
+    # cursor maps 1:1 with the host instead of drifting like a relative PS/2 mouse.
+    argv = build_qemu_argv(_spec())
+    assert "-usb" in argv
+    assert ("-device", "usb-tablet") in _pairs(argv)
+
+
 def test_accel_and_extra_args():
     argv = build_qemu_argv(_spec(accel="tcg", extra_args=["-no-reboot"]))
     assert ("-accel", "tcg") in _pairs(argv)
