@@ -22,7 +22,7 @@ def test_core_argv():
     assert ("-smp", "1") in _pairs(argv)
     assert ("-vnc", "127.0.0.1:3") in _pairs(argv)
     assert ("-qmp", "unix:/lab/run/gld_01.qmp,server,nowait") in _pairs(argv)
-    assert ("-vga", "std") in _pairs(argv)
+    assert ("-vga", "virtio") in _pairs(argv)
 
 
 def test_disk_uses_bus():

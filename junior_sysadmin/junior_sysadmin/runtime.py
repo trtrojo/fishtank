@@ -86,7 +86,10 @@ def build_qemu_argv(spec: LaunchSpec, qemu_binary: str = "qemu-system-x86_64") -
     # instead of drifting like a relative PS/2 mouse. -usb adds the UHCI bus it
     # needs (USB 1.1, widely supported by the Windows guests this manages).
     argv += ["-usb", "-device", "usb-tablet"]
-    argv += ["-vga", "std",
+    # virtio-vga: paravirtual 2D adapter (more resolutions, smoother redraws
+    # than std VGA once the guest virtio-gpu driver is installed). Plain virtio
+    # (not virtio-vga-gl) — the VNC framebuffer path has no OpenGL surface.
+    argv += ["-vga", "virtio",
              "-vnc", f"127.0.0.1:{spec.vnc_display}",
              "-qmp", f"unix:{spec.qmp_path},server,nowait"]
     argv += list(spec.extra_args)
